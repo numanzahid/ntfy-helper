@@ -77,6 +77,7 @@ NTFY_ADD_TOPIC2=backup       # becomes myhost-backup
 
 - Titles start with `[hostname]` automatically. Set `NTFY_TITLE_PREFIX=` (empty) to turn it off, or set your own text.
 - `NTFY_LOG_FILE=/path/ntfy.log` keeps a one-line log of every send, skip and failure (never the message text).
+- Always pass `--key NAME` with `--once-per` in cron jobs. Without it the key is a hash of topic, title and text, so text that changes each run (a timestamp, a counter) is never recognised as a repeat.
 - `--once-per` keeps its state in `~/.local/state/ntfy-helper` (override with `NTFY_STATE_DIR`).
 - With no message argument the script waits up to `NTFY_STDIN_TIMEOUT` (30s) for piped input, then gives up. `-` waits without a limit.
 - The `.env` warning appears only when others can read it, so group-readable (mode 640) is fine.
