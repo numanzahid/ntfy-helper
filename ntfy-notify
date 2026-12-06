@@ -1,0 +1,386 @@
+#!/usr/bin/env bash
+# ntfy-notify - send notifications to a self-hosted ntfy server.
+# Personal tool. See README.md. Needs: bash 4+, curl. Optional: jq, iconv, logger.
+set -uo pipefail
+
+VERSION="1.0.0"
+PROG="ntfy-notify"
+SCRIPT_DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+
+# Exit codes: 0 ok, 1 usage error, 2 config error, 3 send failed.
+
+usage() {
+  cat <<'EOF'
+Usage: ntfy-notify [options] [message...]
+       command | ntfy-notify [options]
+
+Message: arguments, or stdin when no arguments are given (or "-").
+
+Content
+  -t, --title TEXT        Notification title
+  -p, --priority N        1-5 or min, low, default, high, urgent
+  -l, --level LEVEL       Preset: ok, info, warn, error, critical (sets priority and tags)
+  -g, --tags A,B          Tags; emoji short codes (warning, tada) show as icons
+  -c, --click URL         URL opened when the notification is tapped
+  -a, --action SPEC       Action button, repeatable (max 3). Examples:
+                            "view,Open,https://example.com"
+                            "http,Restart,https://example.com/restart,method=POST"
+                            "copy,Copy code,1234"
+  -i, --icon URL          Icon image URL (Android)
+  -m, --markdown          Render message as Markdown (web app)
+
+Delivery
+  -T, --topic NAME        Topic (default: NTFY_TOPIC from env file)
+  -d, --delay WHEN        Deliver later: 30m, 2h, tomorrow 9am, unix time
+  -e, --email ADDRESS     Also forward by email (server needs SMTP configured)
+      --call NUMBER       Also place a phone call (server needs this set up)
+      --no-cache          Do not store the message on the server
+      --no-firebase       Do not relay through Firebase/APNs
+
+Attachments (server must allow attachments)
+  -f, --file PATH         Upload a local file as attachment
+  -A, --attach-url URL    Attach a file by URL
+  -n, --filename NAME     Attachment file name
+
+Long messages (body limit: NTFY_MAX_BYTES, default 4000)
+      --long MODE         split (default), truncate or fail
+
+Other
+  -v, --verbose           Print what was sent
+      --dry-run           Show the request without sending
+      --best-effort       Never fail: config and send errors exit 0 (for hooks, cron)
+      --test              Send a test notification
+      --check             Check config and server reachability, send nothing
+  -h, --help              This help
+  -V, --version           Version
+
+Config: first file found of $NTFY_ENV_FILE, <script dir>/.env,
+~/.config/ntfy-notification-helper/env, /etc/ntfy-notification-helper/env.
+Environment variables override the file. See sample.env.
+EOF
+}
+
+die() { # die CODE MESSAGE
+  local code=$1; shift
+  printf '%s: %s\n' "$PROG" "$*" >&2
+  if [ "${best_effort:-0}" = 1 ] && { [ "$code" = 2 ] || [ "$code" = 3 ]; }; then exit 0; fi
+  exit "$code"
+}
+
+log_failure() {
+  [ "${NTFY_SYSLOG:-1}" = 0 ] && return 0
+  command -v logger >/dev/null 2>&1 && logger -t "$PROG" -p user.warning -- "$*" || true
+}
+
+# ---- config -----------------------------------------------------------------
+
+load_env_file() { # set NTFY_* variables from file, only when not already set
+  local f=$1 line key val
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
+    case $line in ''|'#'*) continue ;; esac
+    line=${line#export }
+    key=${line%%=*}
+    val=${line#*=}
+    [[ $key =~ ^NTFY_[A-Z0-9_]+$ ]] || continue
+    val=${val%"${val##*[![:space:]]}"}
+    if [[ $val == \"*\" && ${#val} -ge 2 ]]; then val=${val:1:${#val}-2}
+    elif [[ $val == \'*\' && ${#val} -ge 2 ]]; then val=${val:1:${#val}-2}
+    fi
+    if [ -z "${!key+x}" ]; then export "$key=$val"; fi
+  done < "$f"
+}
+
+find_env_file() {
+  local c
+  if [ -n "${NTFY_ENV_FILE:-}" ]; then
+    [ -r "$NTFY_ENV_FILE" ] || return 1
+    printf '%s' "$NTFY_ENV_FILE"; return 0
+  fi
+  for c in "$SCRIPT_DIR/.env" "${XDG_CONFIG_HOME:-$HOME/.config}/ntfy-notification-helper/env" /etc/ntfy-notification-helper/env; do
+    if [ -r "$c" ]; then printf '%s' "$c"; return 0; fi
+  done
+  return 1
+}
+
+# ---- helpers ----------------------------------------------------------------
+
+enc_header() { # RFC 2047 encode when the value has non-ASCII bytes
+  local v=$1
+  if printf '%s' "$v" | LC_ALL=C grep -q '[^ -~]'; then
+    printf '=?UTF-8?B?%s?=' "$(printf '%s' "$v" | base64 | tr -d '\n')"
+  else
+    printf '%s' "$v"
+  fi
+}
+
+norm_priority() {
+  case ${1,,} in
+    1|min) echo 1 ;; 2|low) echo 2 ;; 3|default) echo 3 ;;
+    4|high) echo 4 ;; 5|urgent|max) echo 5 ;;
+    *) return 1 ;;
+  esac
+}
+
+join_csv() { # join non-empty args with commas
+  local out="" x
+  for x in "$@"; do [ -n "$x" ] && out=${out:+$out,}$x; done
+  printf '%s' "$out"
+}
+
+curl_escape() { local s=${1//\\/\\\\}; printf '%s' "${s//\"/\\\"}"; }
+
+auth_config() { # curl config on a pipe, keeps secrets out of ps
+  if [ -n "${NTFY_TOKEN:-}" ]; then
+    printf 'header = "Authorization: Bearer %s"\n' "$(curl_escape "$NTFY_TOKEN")"
+  elif [ -n "${NTFY_USER:-}" ]; then
+    printf 'user = "%s:%s"\n' "$(curl_escape "$NTFY_USER")" "$(curl_escape "${NTFY_PASSWORD:-}")"
+  fi
+}
+
+# ---- options ----------------------------------------------------------------
+
+title="" prio="" level="" tags="" click="" icon="" delay="" email="" call=""
+topic_arg="" file="" attach_url="" filename="" long_mode=""
+markdown=0 no_cache=0 no_firebase=0 verbose=0 dry_run=0 best_effort=0
+do_test=0 do_check=0
+actions=()
+msg_args=()
+
+need() { [ "$2" -ge 2 ] || die 1 "option $1 needs a value (see --help)"; }
+
+while [ $# -gt 0 ]; do
+  case $1 in
+    -t|--title)       need "$1" $#; title=$2; shift 2 ;;
+    -p|--priority)    need "$1" $#; prio=$2; shift 2 ;;
+    -l|--level)       need "$1" $#; level=$2; shift 2 ;;
+    -g|--tags)        need "$1" $#; tags=$2; shift 2 ;;
+    -c|--click)       need "$1" $#; click=$2; shift 2 ;;
+    -a|--action)      need "$1" $#; actions+=("$2"); shift 2 ;;
+    -i|--icon)        need "$1" $#; icon=$2; shift 2 ;;
+    -m|--markdown)    markdown=1; shift ;;
+    -T|--topic)       need "$1" $#; topic_arg=$2; shift 2 ;;
+    -d|--delay)       need "$1" $#; delay=$2; shift 2 ;;
+    -e|--email)       need "$1" $#; email=$2; shift 2 ;;
+    --call)           need "$1" $#; call=$2; shift 2 ;;
+    --no-cache)       no_cache=1; shift ;;
+    --no-firebase)    no_firebase=1; shift ;;
+    -f|--file)        need "$1" $#; file=$2; shift 2 ;;
+    -A|--attach-url)  need "$1" $#; attach_url=$2; shift 2 ;;
+    -n|--filename)    need "$1" $#; filename=$2; shift 2 ;;
+    --long)           need "$1" $#; long_mode=$2; shift 2 ;;
+    -v|--verbose)     verbose=1; shift ;;
+    --dry-run)        dry_run=1; shift ;;
+    --best-effort)    best_effort=1; shift ;;
+    --test)           do_test=1; shift ;;
+    --check)          do_check=1; shift ;;
+    -h|--help)        usage; exit 0 ;;
+    -V|--version)     echo "$PROG $VERSION"; exit 0 ;;
+    --)               shift; msg_args+=("$@"); break ;;
+    -)                msg_args+=("-"); shift ;;
+    -*)               die 1 "unknown option: $1 (see --help)" ;;
+    *)                msg_args+=("$1"); shift ;;
+  esac
+done
+
+# ---- load config ------------------------------------------------------------
+
+env_file=""
+if env_file=$(find_env_file); then
+  mode=$(stat -c %a "$env_file" 2>/dev/null || echo "")
+  if [ -n "$mode" ] && [ "${mode: -2}" != "00" ]; then
+    printf '%s: warning: %s is accessible by others (mode %s), run: chmod 600 %s\n' "$PROG" "$env_file" "$mode" "$env_file" >&2
+  fi
+  load_env_file "$env_file"
+else
+  [ -n "${NTFY_ENV_FILE:-}" ] && die 2 "NTFY_ENV_FILE is not readable: $NTFY_ENV_FILE"
+fi
+
+url=${NTFY_URL:-}
+url=${url%/}
+topic=${topic_arg:-${NTFY_TOPIC:-}}
+timeout=${NTFY_TIMEOUT:-10}
+retries=${NTFY_RETRIES:-2}
+max_bytes=${NTFY_MAX_BYTES:-4000}
+long_mode=${long_mode:-${NTFY_LONG_MODE:-split}}
+[ "${NTFY_BEST_EFFORT:-0}" = 1 ] && best_effort=1
+
+if [ "$do_check" = 1 ]; then
+  echo "config file : ${env_file:-none found}"
+  echo "server      : ${url:-NOT SET}"
+  echo "topic       : ${topic:-NOT SET}"
+  if [ -n "${NTFY_TOKEN:-}" ]; then echo "auth        : token set"
+  elif [ -n "${NTFY_USER:-}" ]; then echo "auth        : user and password"
+  else echo "auth        : none"; fi
+  [ -n "$url" ] || die 2 "NTFY_URL is not set"
+  health=$(curl -sS -m "$timeout" "$url/v1/health" 2>&1) || die 2 "server not reachable: $health"
+  echo "health      : $health"
+  exit 0
+fi
+
+[ -n "$url" ] || die 2 "NTFY_URL is not set (copy sample.env to .env and edit it)"
+case $url in http://*|https://*) ;; *) die 2 "NTFY_URL must start with http:// or https://" ;; esac
+[ -n "$topic" ] || die 2 "no topic: set NTFY_TOPIC or use --topic"
+[[ $topic =~ ^[-_A-Za-z0-9]{1,64}$ ]] || die 1 "invalid topic name: $topic (letters, digits, - and _ only, max 64)"
+[[ $max_bytes =~ ^[0-9]+$ ]] && [ "$max_bytes" -ge 100 ] || die 2 "NTFY_MAX_BYTES must be a number of at least 100"
+case $long_mode in split|truncate|fail) ;; *) die 1 "--long must be split, truncate or fail" ;; esac
+command -v curl >/dev/null 2>&1 || die 2 "curl is not installed"
+
+# ---- level, priority, tags ----------------------------------------------------
+
+level_prio="" level_tags=""
+if [ -n "$level" ]; then
+  case ${level,,} in
+    ok|success)       level_prio=3; level_tags="white_check_mark" ;;
+    info)             level_prio=3; level_tags="information_source" ;;
+    warn|warning)     level_prio=4; level_tags="warning" ;;
+    error|fail|failure) level_prio=4; level_tags="x" ;;
+    critical|crit)    level_prio=5; level_tags="rotating_light" ;;
+    *) die 1 "unknown level: $level (ok, info, warn, error, critical)" ;;
+  esac
+fi
+prio=${prio:-${level_prio:-${NTFY_PRIORITY:-}}}
+if [ -n "$prio" ]; then
+  norm=$(norm_priority "$prio") || die 1 "invalid priority: $prio (use 1-5 or min, low, default, high, urgent)"
+  prio=$norm
+fi
+all_tags=$(join_csv "$level_tags" "${tags:-${NTFY_TAGS:-}}")
+click=${click:-${NTFY_CLICK:-}}
+icon=${icon:-${NTFY_ICON:-}}
+title_prefix=${NTFY_TITLE_PREFIX:-}
+[ "${NTFY_MARKDOWN:-0}" = 1 ] && markdown=1
+
+if [ ${#actions[@]} -gt 3 ]; then die 1 "ntfy supports at most 3 actions"; fi
+actions_hdr=""
+for a in ${actions[@]+"${actions[@]}"}; do actions_hdr=${actions_hdr:+$actions_hdr; }$a; done
+
+if [ -n "$file" ] && [ ! -r "$file" ]; then die 1 "cannot read file: $file"; fi
+
+# ---- message body -------------------------------------------------------------
+
+tmp=$(mktemp -d) || die 2 "cannot create temp dir"
+trap 'rm -rf "$tmp"' EXIT
+
+if [ "$do_test" = 1 ]; then
+  body="Test message from $(hostname) at $(date '+%F %T %Z')"
+  [ -n "$title" ] || title="$PROG test"
+  [ -n "$level" ] || { prio=${prio:-3}; all_tags=${all_tags:-$(join_csv test_tube)}; }
+elif [ ${#msg_args[@]} -eq 0 ] || { [ ${#msg_args[@]} -eq 1 ] && [ "${msg_args[0]}" = "-" ]; }; then
+  if [ -t 0 ] && [ -z "$file" ]; then die 1 "no message given (see --help)"; fi
+  if [ -t 0 ]; then body=""; else body=$(cat); fi
+else
+  body="${msg_args[*]}"
+fi
+[ -n "$body" ] || [ -n "$file" ] || [ -n "$attach_url" ] || die 1 "empty message"
+
+printf '%s' "$body" > "$tmp/body"
+size=$(wc -c < "$tmp/body")
+
+parts=()
+if [ -n "$file" ]; then
+  # message travels in a header, keep it short
+  if [ "$size" -gt 1000 ]; then
+    head -c 1000 "$tmp/body" | iconv -f UTF-8 -t UTF-8 -c 2>/dev/null > "$tmp/body.cut" || head -c 1000 "$tmp/body" > "$tmp/body.cut"
+    mv "$tmp/body.cut" "$tmp/body"
+  fi
+  parts=("$tmp/body")
+elif [ "$size" -le "$max_bytes" ]; then
+  parts=("$tmp/body")
+else
+  case $long_mode in
+    fail)
+      log_failure "message too long: $size bytes, limit $max_bytes"
+      die 3 "message is $size bytes, limit is $max_bytes (use --long split or truncate)" ;;
+    truncate)
+      note=$'\n[truncated, '"$size"' bytes total]'
+      keep=$((max_bytes - ${#note}))
+      head -c "$keep" "$tmp/body" | iconv -f UTF-8 -t UTF-8 -c 2>/dev/null > "$tmp/trunc" || head -c "$keep" "$tmp/body" > "$tmp/trunc"
+      printf '%s' "$note" >> "$tmp/trunc"
+      parts=("$tmp/trunc") ;;
+    split)
+      split -C "$max_bytes" -d -a 3 "$tmp/body" "$tmp/part."
+      for p in "$tmp"/part.*; do parts+=("$p"); done ;;
+  esac
+fi
+
+# ---- send ---------------------------------------------------------------------
+
+send_part() { # send_part BODYFILE TITLE
+  local bodyfile=$1 ptitle=$2 hdrs=() data=() attempt=0 http rc err msg
+
+  [ -n "$ptitle" ] && hdrs+=(-H "Title: $(enc_header "$ptitle")")
+  [ -n "$prio" ] && hdrs+=(-H "Priority: $prio")
+  [ -n "$all_tags" ] && hdrs+=(-H "Tags: $(enc_header "$all_tags")")
+  [ -n "$click" ] && hdrs+=(-H "Click: $click")
+  [ -n "$actions_hdr" ] && hdrs+=(-H "Actions: $(enc_header "$actions_hdr")")
+  [ -n "$icon" ] && hdrs+=(-H "Icon: $icon")
+  [ -n "$delay" ] && hdrs+=(-H "Delay: $delay")
+  [ -n "$email" ] && hdrs+=(-H "Email: $email")
+  [ -n "$call" ] && hdrs+=(-H "Call: $call")
+  [ "$markdown" = 1 ] && hdrs+=(-H "Markdown: yes")
+  [ "$no_cache" = 1 ] && hdrs+=(-H "Cache: no")
+  [ "$no_firebase" = 1 ] && hdrs+=(-H "Firebase: no")
+  [ -n "$attach_url" ] && hdrs+=(-H "Attach: $attach_url")
+  [ -n "$filename" ] && hdrs+=(-H "Filename: $(enc_header "$filename")")
+
+  if [ -n "$file" ]; then
+    [ -s "$bodyfile" ] && hdrs+=(-H "Message: $(enc_header "$(cat "$bodyfile")")")
+    [ -n "$filename" ] || hdrs+=(-H "Filename: $(enc_header "$(basename "$file")")")
+    data=(-T "$file")
+  else
+    data=(--data-binary "@$bodyfile")
+  fi
+
+  if [ "$dry_run" = 1 ]; then
+    echo "--- dry run: ${file:+PUT}${file:-POST} $url/$topic"
+    for h in ${hdrs[@]+"${hdrs[@]}"}; do [ "$h" = "-H" ] || echo "  $h"; done
+    [ -n "${NTFY_TOKEN:-}${NTFY_USER:-}" ] && echo "  Authorization: (hidden)"
+    echo "  body: $(wc -c < "$bodyfile") bytes${file:+, file: $file}"
+    return 0
+  fi
+
+  while :; do
+    http=$(curl -sS -m "$timeout" --connect-timeout 5 -o "$tmp/resp" -w '%{http_code}' \
+      -K <(auth_config) ${hdrs[@]+"${hdrs[@]}"} "${data[@]}" "$url/$topic" 2>"$tmp/curl.err")
+    rc=$?
+    if [ "$rc" = 0 ] && [ "$http" = 200 ]; then
+      [ "$verbose" = 1 ] && echo "sent to $topic (HTTP 200, $(wc -c < "$bodyfile") bytes${ptitle:+, title: $ptitle})" >&2
+      return 0
+    fi
+    # retry on network errors, rate limit and server errors
+    if { [ "$rc" != 0 ] || [ "$http" = 429 ] || [ "${http:-0}" -ge 500 ] 2>/dev/null; } && [ "$attempt" -lt "$retries" ]; then
+      attempt=$((attempt + 1)); sleep $((attempt * 2)); continue
+    fi
+    break
+  done
+
+  if [ "$rc" != 0 ]; then
+    err=$(head -c 300 "$tmp/curl.err")
+    msg="send failed: ${err:-curl exit $rc}"
+  else
+    err=""
+    if command -v jq >/dev/null 2>&1; then err=$(jq -r '.error // empty' "$tmp/resp" 2>/dev/null); fi
+    [ -n "$err" ] || err=$(head -c 200 "$tmp/resp")
+    msg="send failed: HTTP $http: $err"
+  fi
+  printf '%s: %s\n' "$PROG" "$msg" >&2
+  log_failure "$msg (topic $topic)"
+  return 1
+}
+
+failed=0
+total=${#parts[@]}
+i=0
+for p in "${parts[@]}"; do
+  i=$((i + 1))
+  t=$title
+  if [ -n "$title_prefix" ]; then t="${title_prefix}${t:+ $t}"; fi
+  if [ "$total" -gt 1 ]; then t="${t:+$t }($i/$total)"; fi
+  send_part "$p" "$t" || failed=1
+done
+
+if [ "$failed" = 1 ]; then
+  [ "$best_effort" = 1 ] && exit 0
+  exit 3
+fi
+exit 0

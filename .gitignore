@@ -1,0 +1,6 @@
+# Real settings and secrets never go in git.
+.env
+*.env
+!sample.env
+*.token
+*.secret
