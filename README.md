@@ -9,7 +9,7 @@ Same script on every machine, only `.env` differs. Needs Linux, `bash` 4+ and `c
 
 ## Setup
 
-No installer. Clone into `~/.local/bin` and call the script by its path.
+Clone into `~/.local/bin` and call the script by its path. Optionally add a symlink (below).
 
 ```bash
 cd ~/.local/bin
@@ -22,6 +22,16 @@ cp sample.env .env && chmod 600 .env && $EDITOR .env
 
 Use it from scripts: `"$HOME/.local/bin/ntfy-helper/ntfy-notify" -l ok "done"`.
 Update with `git pull` (`.env` is git-ignored). Jobs running as another user need that user's own clone.
+
+### Optional: put it on PATH
+
+```bash
+./install.sh                       # links ~/.local/bin/ntfy-notify
+sudo ./install.sh /usr/local/bin   # for all users, cron and systemd
+```
+
+This is one symlink to the script in the clone, nothing is copied. `git pull` or any edit is live
+immediately, so it never needs running again. Remove it by deleting the link.
 
 Settings are read from the first file found: `$NTFY_ENV_FILE`, `.env` next to the script,
 `~/.config/ntfy-helper/env`, `/etc/ntfy-helper/env`. Environment variables override the file.
@@ -86,7 +96,7 @@ Run `tests/run.sh` after changes (offline, sends nothing).
 
 ## For AI agents
 
-- Call `~/.local/bin/ntfy-helper/ntfy-notify` by full path. It is not on `PATH`.
+- Call `ntfy-notify` if it is on `PATH` (see `install.sh`), otherwise use the full path `~/.local/bin/ntfy-helper/ntfy-notify`.
 - Never read, print or commit `.env` (it holds the token). Use `--check` to inspect the setup.
 - Use the default channel: do not pass `-C` or `-T`. Use another channel only when the user asks for a specific channel for specific notifications.
 - Do not edit `.env` or invent channels. Use `--list-channels` and only those names.
