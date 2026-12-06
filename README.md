@@ -13,6 +13,7 @@ machine, and only the `.env` differs.
 ## Features
 
 - Title, priority, tags, click URL, action buttons, icon and Markdown.
+- Extra channels per machine, named from the main topic (`myhost-alerts-warning`).
 - Presets for common cases: `--level ok|info|warn|error|critical`.
 - Scheduled delivery, email forwarding, phone call, no-cache and no-Firebase flags.
 - Attachments (file upload or URL), when the server allows them.
@@ -76,7 +77,8 @@ All settings live in `.env`. See [`sample.env`](sample.env) for every option wit
 | Setting | Meaning | Default |
 | --- | --- | --- |
 | `NTFY_URL` | Server base URL, no trailing slash | required |
-| `NTFY_TOPIC` | Default topic | required |
+| `NTFY_TOPIC` | Main topic | required |
+| `NTFY_ADD_TOPIC1`, `NTFY_ADD_TOPIC2`, ... | Additional channel names (see below) | none |
 | `NTFY_TOKEN` | Access token (use this or user and password) | none |
 | `NTFY_USER`, `NTFY_PASSWORD` | Basic auth | none |
 | `NTFY_TITLE_PREFIX` | Text put before every title, such as `[myhost]` | none |
@@ -114,6 +116,33 @@ journalctl -u myservice -n 50 --no-pager | ntfy-notify -l error -t "myservice lo
 # Send to another topic
 ntfy-notify -T myhost-backups "nightly done"
 ```
+
+### Additional channels
+
+Define extra channels in `.env`. Each value is added to the main topic after a hyphen:
+
+```bash
+NTFY_TOPIC=proxmox-ataki
+NTFY_ADD_TOPIC1=alert
+NTFY_ADD_TOPIC2=warning
+```
+
+This gives three topics: `proxmox-ataki`, `proxmox-ataki-alert` and `proxmox-ataki-warning`.
+(`ADD_TOPIC1` without the `NTFY_` prefix is accepted too.)
+
+```bash
+ntfy-notify "to the main topic"                  # proxmox-ataki
+ntfy-notify -C alert "to one channel"            # proxmox-ataki-alert
+ntfy-notify -C alert,warning "to two channels"   # both
+ntfy-notify -C all "to main and every channel"   # all three
+ntfy-notify --list-channels                      # show topics, send nothing
+```
+
+- `-C` names must be defined in `.env`, so a typo is an error, not a new topic.
+- `main` means the main topic and `all` means main plus every additional channel.
+- `-T` changes the main topic for one call, and channel names are added to that.
+- Additional topics start with the main topic, so a write-only account limited to `NAME` and `NAME-*` can already publish to them.
+- Subscribe to each topic you want to see in the ntfy app.
 
 ### Presets
 

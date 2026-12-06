@@ -30,7 +30,11 @@ Content
   -m, --markdown          Render message as Markdown (web app)
 
 Delivery
-  -T, --topic NAME        Topic (default: NTFY_TOPIC from env file)
+  -T, --topic NAME        Main topic (default: NTFY_TOPIC from env file)
+  -C, --channel NAME      Send to an additional channel: <main topic>-NAME. NAMEs come from
+                          NTFY_ADD_TOPIC1, NTFY_ADD_TOPIC2, ... in the env file. Repeat or
+                          use commas for several. Special names: main, all
+      --list-channels     Show the topics that would be used, send nothing
   -d, --delay WHEN        Deliver later: 30m, 2h, tomorrow 9am, unix time
   -e, --email ADDRESS     Also forward by email (server needs SMTP configured)
       --call NUMBER       Also place a phone call (server needs this set up)
@@ -82,6 +86,7 @@ load_env_file() { # set NTFY_* variables from file, only when not already set
     line=${line#export }
     key=${line%%=*}
     val=${line#*=}
+    [[ $key =~ ^ADD_TOPIC[0-9]+$ ]] && key=NTFY_$key
     [[ $key =~ ^NTFY_[A-Z0-9_]+$ ]] || continue
     val=${val%"${val##*[![:space:]]}"}
     if [[ $val == \"*\" && ${#val} -ge 2 ]]; then val=${val:1:${#val}-2}
@@ -141,7 +146,7 @@ auth_config() { # curl config on a pipe, keeps secrets out of ps
 # ---- options ----------------------------------------------------------------
 
 title="" prio="" level="" tags="" click="" icon="" delay="" email="" call=""
-topic_arg="" file="" attach_url="" filename="" long_mode=""
+topic_arg="" channel_req=() list_channels=0 file="" attach_url="" filename="" long_mode=""
 markdown=0 no_cache=0 no_firebase=0 verbose=0 dry_run=0 best_effort=0
 do_test=0 do_check=0
 actions=()
@@ -160,6 +165,8 @@ while [ $# -gt 0 ]; do
     -i|--icon)        need "$1" $#; icon=$2; shift 2 ;;
     -m|--markdown)    markdown=1; shift ;;
     -T|--topic)       need "$1" $#; topic_arg=$2; shift 2 ;;
+    -C|--channel)     need "$1" $#; channel_req+=("$2"); shift 2 ;;
+    --list-channels)  list_channels=1; shift ;;
     -d|--delay)       need "$1" $#; delay=$2; shift 2 ;;
     -e|--email)       need "$1" $#; email=$2; shift 2 ;;
     --call)           need "$1" $#; call=$2; shift 2 ;;
@@ -205,10 +212,59 @@ max_bytes=${NTFY_MAX_BYTES:-4000}
 long_mode=${long_mode:-${NTFY_LONG_MODE:-split}}
 [ "${NTFY_BEST_EFFORT:-0}" = 1 ] && best_effort=1
 
+# additional channels: NTFY_ADD_TOPIC1..N (bare ADD_TOPICn is accepted in the env file too)
+for v in $(compgen -v | grep -E '^ADD_TOPIC[0-9]+$'); do
+  w=NTFY_$v
+  [ -n "${!w+x}" ] || export "$w=${!v}"
+done
+add_names=()
+while IFS= read -r v; do
+  [ -n "${!v}" ] && add_names+=("${!v}")
+done < <(compgen -v | grep -E '^NTFY_ADD_TOPIC[0-9]+$' | sort -V)
+for a in ${add_names[@]+"${add_names[@]}"}; do
+  [[ $a =~ ^[-_A-Za-z0-9]+$ ]] || die 2 "invalid additional channel name: $a (letters, digits, - and _ only)"
+done
+
+targets=()
+add_target() {
+  local t=$1 x
+  [[ $t =~ ^[-_A-Za-z0-9]{1,64}$ ]] || die 1 "invalid topic name: $t (letters, digits, - and _ only, max 64)"
+  for x in ${targets[@]+"${targets[@]}"}; do [ "$x" = "$t" ] && return 0; done
+  targets+=("$t")
+}
+resolve_targets() {
+  local c n a items found
+  if [ ${#channel_req[@]} -eq 0 ]; then add_target "$topic"; return 0; fi
+  for c in "${channel_req[@]}"; do
+    IFS=',' read -ra items <<< "$c"
+    for n in "${items[@]}"; do
+      case $n in
+        main) add_target "$topic" ;;
+        all)  add_target "$topic"; for a in ${add_names[@]+"${add_names[@]}"}; do add_target "$topic-$a"; done ;;
+        *)
+          found=0
+          for a in ${add_names[@]+"${add_names[@]}"}; do [ "$a" = "$n" ] && found=1; done
+          if [ "$found" = 1 ]; then add_target "$topic-$n"
+          elif [ ${#add_names[@]} -eq 0 ]; then die 1 "unknown channel: $n (no additional channels defined, set NTFY_ADD_TOPIC1=... in the env file)"
+          else die 1 "unknown channel: $n (defined: main, all, ${add_names[*]})"
+          fi ;;
+      esac
+    done
+  done
+}
+
 if [ "$do_check" = 1 ]; then
   echo "config file : ${env_file:-none found}"
   echo "server      : ${url:-NOT SET}"
   echo "topic       : ${topic:-NOT SET}"
+  if [ -n "$topic" ]; then
+    if [ ${#add_names[@]} -gt 0 ]; then
+      echo "channels    : main -> $topic"
+      for a in "${add_names[@]}"; do echo "              $a -> $topic-$a"; done
+    else
+      echo "channels    : none additional"
+    fi
+  fi
   if [ -n "${NTFY_TOKEN:-}" ]; then echo "auth        : token set"
   elif [ -n "${NTFY_USER:-}" ]; then echo "auth        : user and password"
   else echo "auth        : none"; fi
@@ -222,6 +278,13 @@ fi
 case $url in http://*|https://*) ;; *) die 2 "NTFY_URL must start with http:// or https://" ;; esac
 [ -n "$topic" ] || die 2 "no topic: set NTFY_TOPIC or use --topic"
 [[ $topic =~ ^[-_A-Za-z0-9]{1,64}$ ]] || die 1 "invalid topic name: $topic (letters, digits, - and _ only, max 64)"
+resolve_targets
+if [ "$list_channels" = 1 ]; then
+  echo "main -> $topic"
+  for a in ${add_names[@]+"${add_names[@]}"}; do echo "$a -> $topic-$a"; done
+  echo "this send would go to: ${targets[*]}"
+  exit 0
+fi
 [[ $max_bytes =~ ^[0-9]+$ ]] && [ "$max_bytes" -ge 100 ] || die 2 "NTFY_MAX_BYTES must be a number of at least 100"
 case $long_mode in split|truncate|fail) ;; *) die 1 "--long must be split, truncate or fail" ;; esac
 command -v curl >/dev/null 2>&1 || die 2 "curl is not installed"
@@ -306,7 +369,7 @@ fi
 # ---- send ---------------------------------------------------------------------
 
 send_part() { # send_part BODYFILE TITLE
-  local bodyfile=$1 ptitle=$2 hdrs=() data=() attempt=0 http rc err msg
+  local bodyfile=$1 ptitle=$2 cur_topic=$3 hdrs=() data=() attempt=0 http rc err msg
 
   [ -n "$ptitle" ] && hdrs+=(-H "Title: $(enc_header "$ptitle")")
   [ -n "$prio" ] && hdrs+=(-H "Priority: $prio")
@@ -332,7 +395,7 @@ send_part() { # send_part BODYFILE TITLE
   fi
 
   if [ "$dry_run" = 1 ]; then
-    echo "--- dry run: ${file:+PUT}${file:-POST} $url/$topic"
+    echo "--- dry run: ${file:+PUT}${file:-POST} $url/$cur_topic"
     for h in ${hdrs[@]+"${hdrs[@]}"}; do [ "$h" = "-H" ] || echo "  $h"; done
     [ -n "${NTFY_TOKEN:-}${NTFY_USER:-}" ] && echo "  Authorization: (hidden)"
     echo "  body: $(wc -c < "$bodyfile") bytes${file:+, file: $file}"
@@ -341,10 +404,10 @@ send_part() { # send_part BODYFILE TITLE
 
   while :; do
     http=$(curl -sS -m "$timeout" --connect-timeout 5 -o "$tmp/resp" -w '%{http_code}' \
-      -K <(auth_config) ${hdrs[@]+"${hdrs[@]}"} "${data[@]}" "$url/$topic" 2>"$tmp/curl.err")
+      -K <(auth_config) ${hdrs[@]+"${hdrs[@]}"} "${data[@]}" "$url/$cur_topic" 2>"$tmp/curl.err")
     rc=$?
     if [ "$rc" = 0 ] && [ "$http" = 200 ]; then
-      [ "$verbose" = 1 ] && echo "sent to $topic (HTTP 200, $(wc -c < "$bodyfile") bytes${ptitle:+, title: $ptitle})" >&2
+      [ "$verbose" = 1 ] && echo "sent to $cur_topic (HTTP 200, $(wc -c < "$bodyfile") bytes${ptitle:+, title: $ptitle})" >&2
       return 0
     fi
     # retry on network errors, rate limit and server errors
@@ -364,7 +427,7 @@ send_part() { # send_part BODYFILE TITLE
     msg="send failed: HTTP $http: $err"
   fi
   printf '%s: %s\n' "$PROG" "$msg" >&2
-  log_failure "$msg (topic $topic)"
+  log_failure "$msg (topic $cur_topic)"
   return 1
 }
 
@@ -376,7 +439,9 @@ for p in "${parts[@]}"; do
   t=$title
   if [ -n "$title_prefix" ]; then t="${title_prefix}${t:+ $t}"; fi
   if [ "$total" -gt 1 ]; then t="${t:+$t }($i/$total)"; fi
-  send_part "$p" "$t" || failed=1
+  for dest in "${targets[@]}"; do
+    send_part "$p" "$t" "$dest" || failed=1
+  done
 done
 
 if [ "$failed" = 1 ]; then
