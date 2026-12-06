@@ -40,6 +40,7 @@ ntfy-notify -a "view,Open,https://example.com" "text"  # action button (up to 3)
 ntfy-notify -d 30m "later"                             # delayed delivery
 ntfy-notify -m "**bold** text"                         # Markdown (web app)
 ntfy-notify -f report.txt "log attached"               # attachment (if server allows)
+ntfy-notify --once-per 1h --key disk-full -l warn "disk 90%"   # at most once per hour
 ```
 
 Also: `-i` icon, `-e` email, `--call`, `--no-cache`, `--no-firebase`, `-v` verbose,
@@ -62,6 +63,14 @@ NTFY_ADD_TOPIC2=backup       # becomes myhost-backup
 `-C warning` sends there, `-C warning,backup` to both, `-C all` to main and all extras,
 `--list-channels` shows the topics. Names not defined in `.env` are an error.
 
+### Defaults worth knowing
+
+- Titles start with `[hostname]` automatically. Set `NTFY_TITLE_PREFIX=` (empty) to turn it off, or set your own text.
+- `NTFY_LOG_FILE=/path/ntfy.log` keeps a one-line log of every send, skip and failure (never the message text).
+- `--once-per` keeps its state in `~/.local/state/ntfy-helper` (override with `NTFY_STATE_DIR`).
+- With no message argument the script waits up to `NTFY_STDIN_TIMEOUT` (30s) for piped input, then gives up. `-` waits without a limit.
+- The `.env` warning appears only when others can read it, so group-readable (mode 640) is fine.
+
 ### Long messages and limits
 
 The server rejects bodies of 4096 bytes or more (default ntfy limit, counted in bytes).
@@ -69,6 +78,8 @@ The script keeps each message under `NTFY_MAX_BYTES` (4000) and by default split
 text into parts titled `(1/3)`, `(2/3)`, ... Use `--long truncate` or `--long fail` instead.
 
 ### Exit codes
+
+Run `tests/run.sh` after changes (offline, sends nothing).
 
 `0` sent, `1` usage error, `2` config error, `3` send failed.
 `--best-effort` (or `NTFY_BEST_EFFORT=1`) turns 2 and 3 into 0, for cron and systemd hooks.

@@ -14,7 +14,8 @@ usage() {
 Usage: ntfy-notify [options] [message...]
        command | ntfy-notify [options]
 
-Message: arguments, or stdin when no arguments are given (or "-").
+Message: arguments, or stdin when no arguments are given (waits NTFY_STDIN_TIMEOUT, default 30s)
+or when "-" is given (waits without limit).
 
 Content
   -t, --title TEXT        Notification title
@@ -49,6 +50,10 @@ Attachments (server must allow attachments)
 Long messages (body limit: NTFY_MAX_BYTES, default 4000)
       --long MODE         split (default), truncate or fail
 
+Repeat suppression
+      --once-per TIME     Skip if the same alert was sent within TIME (30s, 15m, 1h, 1d)
+      --key NAME          Name of the alert for --once-per (default: hash of topic, title, text)
+
 Other
   -v, --verbose           Print what was sent
       --dry-run           Show the request without sending
@@ -74,6 +79,40 @@ die() { # die CODE MESSAGE
 log_failure() {
   [ "${NTFY_SYSLOG:-1}" = 0 ] && return 0
   command -v logger >/dev/null 2>&1 && logger -t "$PROG" -p user.warning -- "$*" || true
+}
+
+log_file() { # append one line to NTFY_LOG_FILE (never the message text)
+  [ -n "${NTFY_LOG_FILE:-}" ] || return 0
+  mkdir -p "$(dirname "$NTFY_LOG_FILE")" 2>/dev/null || return 0
+  printf '%s %s %s\n' "$(date '+%F %T')" "$1" "$2" >> "$NTFY_LOG_FILE" 2>/dev/null || true
+}
+
+duration_secs() { # 30s, 15m, 1h, 1d (plain number = seconds)
+  local n u
+  [[ $1 =~ ^([0-9]+)([smhd]?)$ ]] || return 1
+  n=${BASH_REMATCH[1]} u=${BASH_REMATCH[2]:-s}
+  case $u in s) echo "$n" ;; m) echo $((n * 60)) ;; h) echo $((n * 3600)) ;; d) echo $((n * 86400)) ;; esac
+}
+
+split_utf8() { # split_utf8 FILE MAX PREFIX: chunks of at most MAX bytes, cut at a newline
+  # when one falls in the second half, and never inside a UTF-8 character
+  local f=$1 max=$2 pre=$3 off=0 idx=0 total n nl out
+  total=$(wc -c < "$f")
+  while [ "$off" -lt "$total" ]; do
+    idx=$((idx + 1)); out=$(printf '%s%03d' "$pre" "$idx")
+    tail -c +$((off + 1)) "$f" | head -c "$max" > "$out"
+    n=$(wc -c < "$out")
+    if [ $((total - off)) -gt "$max" ]; then
+      nl=$(od -An -v -tx1 -w1 "$out" | grep -n '^ 0a$' | tail -1 | cut -d: -f1)
+      if [ -n "$nl" ] && [ "$nl" -gt $((max / 2)) ]; then
+        n=$nl
+      elif command -v iconv >/dev/null 2>&1; then
+        while [ "$n" -gt $((max - 4)) ] && ! head -c "$n" "$out" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1; do n=$((n - 1)); done
+      fi
+      head -c "$n" "$out" > "$out.t" && mv "$out.t" "$out"
+    fi
+    off=$((off + n))
+  done
 }
 
 # ---- config -----------------------------------------------------------------
@@ -146,7 +185,7 @@ auth_config() { # curl config on a pipe, keeps secrets out of ps
 # ---- options ----------------------------------------------------------------
 
 title="" prio="" level="" tags="" click="" icon="" delay="" email="" call=""
-topic_arg="" channel_req=() list_channels=0 file="" attach_url="" filename="" long_mode=""
+topic_arg="" channel_req=() list_channels=0 once_per="" key="" file="" attach_url="" filename="" long_mode=""
 markdown=0 no_cache=0 no_firebase=0 verbose=0 dry_run=0 best_effort=0
 do_test=0 do_check=0
 actions=()
@@ -176,6 +215,8 @@ while [ $# -gt 0 ]; do
     -A|--attach-url)  need "$1" $#; attach_url=$2; shift 2 ;;
     -n|--filename)    need "$1" $#; filename=$2; shift 2 ;;
     --long)           need "$1" $#; long_mode=$2; shift 2 ;;
+    --once-per)       need "$1" $#; once_per=$2; shift 2 ;;
+    --key)            need "$1" $#; key=$2; shift 2 ;;
     -v|--verbose)     verbose=1; shift ;;
     --dry-run)        dry_run=1; shift ;;
     --best-effort)    best_effort=1; shift ;;
@@ -194,8 +235,8 @@ done
 
 env_file=""
 if env_file=$(find_env_file); then
-  mode=$(stat -c %a "$env_file" 2>/dev/null || echo "")
-  if [ -n "$mode" ] && [ "${mode: -2}" != "00" ]; then
+  mode=$(stat -L -c %a "$env_file" 2>/dev/null || echo "")
+  if [ -n "$mode" ] && [ "${mode: -1}" != "0" ]; then
     printf '%s: warning: %s is accessible by others (mode %s), run: chmod 600 %s\n' "$PROG" "$env_file" "$mode" "$env_file" >&2
   fi
   load_env_file "$env_file"
@@ -310,7 +351,8 @@ fi
 all_tags=$(join_csv "$level_tags" "${tags:-${NTFY_TAGS:-}}")
 click=${click:-${NTFY_CLICK:-}}
 icon=${icon:-${NTFY_ICON:-}}
-title_prefix=${NTFY_TITLE_PREFIX:-}
+if [ -n "${NTFY_TITLE_PREFIX+x}" ]; then title_prefix=$NTFY_TITLE_PREFIX   # set empty to disable
+else title_prefix="[$(hostname -s 2>/dev/null || hostname)]"; fi
 [ "${NTFY_MARKDOWN:-0}" = 1 ] && markdown=1
 
 if [ ${#actions[@]} -gt 3 ]; then die 1 "ntfy supports at most 3 actions"; fi
@@ -318,6 +360,10 @@ actions_hdr=""
 for a in ${actions[@]+"${actions[@]}"}; do actions_hdr=${actions_hdr:+$actions_hdr; }$a; done
 
 if [ -n "$file" ] && [ ! -r "$file" ]; then die 1 "cannot read file: $file"; fi
+once_secs=""
+if [ -n "$once_per" ]; then
+  once_secs=$(duration_secs "$once_per") || die 1 "invalid --once-per value: $once_per (examples: 30m, 1h, 1d)"
+fi
 
 # ---- message body -------------------------------------------------------------
 
@@ -330,7 +376,13 @@ if [ "$do_test" = 1 ]; then
   [ -n "$level" ] || { prio=${prio:-3}; all_tags=${all_tags:-$(join_csv test_tube)}; }
 elif [ ${#msg_args[@]} -eq 0 ] || { [ ${#msg_args[@]} -eq 1 ] && [ "${msg_args[0]}" = "-" ]; }; then
   if [ -t 0 ] && [ -z "$file" ]; then die 1 "no message given (see --help)"; fi
-  if [ -t 0 ]; then body=""; else body=$(cat); fi
+  if [ -t 0 ]; then body=""
+  elif [ ${#msg_args[@]} -eq 0 ] && command -v timeout >/dev/null 2>&1; then
+    st=${NTFY_STDIN_TIMEOUT:-30}
+    body=$(timeout "$st" cat) || die 1 "no input on stdin within ${st}s (pass the message as an argument, or use \"-\" to wait for stdin)"
+  else
+    body=$(cat)
+  fi
 else
   body="${msg_args[*]}"
 fi
@@ -361,7 +413,7 @@ else
       printf '%s' "$note" >> "$tmp/trunc"
       parts=("$tmp/trunc") ;;
     split)
-      split -C "$max_bytes" -d -a 3 "$tmp/body" "$tmp/part."
+      split_utf8 "$tmp/body" "$max_bytes" "$tmp/part."
       for p in "$tmp"/part.*; do parts+=("$p"); done ;;
   esac
 fi
@@ -395,7 +447,8 @@ send_part() { # send_part BODYFILE TITLE
   fi
 
   if [ "$dry_run" = 1 ]; then
-    echo "--- dry run: ${file:+PUT}${file:-POST} $url/$cur_topic"
+    method=POST; [ -n "$file" ] && method=PUT
+    echo "--- dry run: $method $url/$cur_topic"
     for h in ${hdrs[@]+"${hdrs[@]}"}; do [ "$h" = "-H" ] || echo "  $h"; done
     [ -n "${NTFY_TOKEN:-}${NTFY_USER:-}" ] && echo "  Authorization: (hidden)"
     echo "  body: $(wc -c < "$bodyfile") bytes${file:+, file: $file}"
@@ -408,6 +461,7 @@ send_part() { # send_part BODYFILE TITLE
     rc=$?
     if [ "$rc" = 0 ] && [ "$http" = 200 ]; then
       [ "$verbose" = 1 ] && echo "sent to $cur_topic (HTTP 200, $(wc -c < "$bodyfile") bytes${ptitle:+, title: $ptitle})" >&2
+      log_file OK "$cur_topic bytes=$(wc -c < "$bodyfile")${ptitle:+ title=\"$ptitle\"}"
       return 0
     fi
     # retry on network errors, rate limit and server errors
@@ -425,11 +479,29 @@ send_part() { # send_part BODYFILE TITLE
     if command -v jq >/dev/null 2>&1; then err=$(jq -r '.error // empty' "$tmp/resp" 2>/dev/null); fi
     [ -n "$err" ] || err=$(head -c 200 "$tmp/resp")
     msg="send failed: HTTP $http: $err"
+    case $http in 401|403) msg="$msg (check NTFY_TOKEN and that this account may write to topic $cur_topic)" ;; esac
   fi
+  log_file FAIL "$cur_topic $msg"
   printf '%s: %s\n' "$PROG" "$msg" >&2
   log_failure "$msg (topic $cur_topic)"
   return 1
 }
+
+state_file="" state_dir=""
+if [ -n "$once_secs" ]; then
+  k=${key:-$(printf '%s|%s|%s' "${targets[*]}" "$title" "$body" | sha1sum | cut -c1-16)}
+  k=${k//[!A-Za-z0-9._-]/_}
+  state_dir=${NTFY_STATE_DIR:-${XDG_STATE_HOME:-${HOME:-/tmp}/.local/state}/ntfy-helper}
+  state_file=$state_dir/once-$k
+  if [ -f "$state_file" ]; then
+    last=$(cat "$state_file" 2>/dev/null); last=${last:-0}; now=$(date +%s)
+    if [ $((now - last)) -lt "$once_secs" ]; then
+      [ "$verbose" = 1 ] && echo "skipped: '$k' was sent $((now - last))s ago (once per $once_per)" >&2
+      log_file SKIP "$k once-per=$once_per"
+      exit 0
+    fi
+  fi
+fi
 
 failed=0
 total=${#parts[@]}
@@ -447,5 +519,8 @@ done
 if [ "$failed" = 1 ]; then
   [ "$best_effort" = 1 ] && exit 0
   exit 3
+fi
+if [ -n "$state_file" ] && [ "$dry_run" != 1 ]; then
+  mkdir -p "$state_dir" 2>/dev/null && date +%s > "$state_file" 2>/dev/null
 fi
 exit 0
