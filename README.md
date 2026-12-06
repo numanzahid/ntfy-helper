@@ -227,6 +227,68 @@ ntfy-notify -v "text"          # prints a line on success
 With `--best-effort` (or `NTFY_BEST_EFFORT=1`) errors 2 and 3 are printed but the
 exit code is 0. Use this where a failed notification must never break the job.
 
+## For AI agents
+
+Read this part if you are a coding or automation agent working on a machine that has this tool.
+
+**Where it is.** The script is `ntfy-notify` in this folder, normally
+`~/.local/bin/ntfy-notification-helper/ntfy-notify`. Call it by full path. It is not on
+`PATH` and there is nothing to install. It finds its own `.env`, so the working directory does not matter.
+
+**Rules**
+
+- Never read, print, log, copy or commit `.env`. It holds the access token. Use `ntfy-notify --check` to see the setup safely (it hides the token).
+- Do not edit `.env` or `sample.env` unless the user asks. Do not put tokens, passwords or server addresses in code, docs, commit messages or notifications.
+- Do not create topics or channel names yourself. List them with `--list-channels` and use only those.
+- Do not use an admin or read-only account for sending. This tool uses the machine's own write-only token.
+- Notifications are for the user, so send only what they asked for or what clearly needs a human: a finished long job, a failure, a decision needed. Do not notify on every step.
+- Keep messages short and plain. No secrets, no full logs. Link to a log instead.
+
+**Quick reference**
+
+```bash
+NTFY="$HOME/.local/bin/ntfy-notification-helper/ntfy-notify"
+
+"$NTFY" --check                          # config, topic, channels, server health; sends nothing
+"$NTFY" --list-channels                  # topics that exist for this machine
+"$NTFY" --dry-run -l warn "text"         # show the request, send nothing
+
+"$NTFY" -l ok       -t "Job"  "finished"          # success
+"$NTFY" -l warn     -t "Job"  "needs attention"   # warning
+"$NTFY" -l error    -t "Job"  "failed: <reason>"  # failure
+"$NTFY" -l critical -t "Job"  "service is down"   # wakes the user up, use rarely
+"$NTFY" -C alert -l error "text"                  # additional channel (see --list-channels)
+some_command 2>&1 | tail -n 40 | "$NTFY" -l error -t "some_command"   # message from stdin
+```
+
+**Choosing a level**
+
+| Situation | Level |
+| --- | --- |
+| Task finished normally | `ok` |
+| Informational, no action needed | `info` |
+| Something odd but not broken | `warn` |
+| A job or check failed | `error` |
+| Outage or data at risk, user must act now | `critical` |
+
+**Exit codes**
+
+| Code | Meaning | What to do |
+| --- | --- | --- |
+| 0 | Sent | Nothing |
+| 1 | Bad usage (unknown option, channel or level) | Fix the command |
+| 2 | Config problem (no URL, topic or token) | Run `--check`, tell the user. Do not guess settings |
+| 3 | Send failed (HTTP error, network, too long in `fail` mode) | Report it. Do not loop or retry in a tight loop |
+
+In scripts that must never break because of a notification (cron, systemd hooks, cleanup code),
+add `--best-effort`: errors are printed but the exit code stays 0.
+
+**Limits to remember**
+
+- A message body must be under 4096 bytes on the server I use. The script splits longer text into numbered parts by default, so pipe through `tail` or `head` to send only what matters.
+- Attachments (`-f`, `-A`) work only if the server allows them. If it answers `attachments not allowed`, send text only.
+- Titles get the machine's prefix automatically (`NTFY_TITLE_PREFIX`). Do not add the machine name yourself.
+
 ## Message size limits
 
 Tested against my own server with its attachments turned off and a
