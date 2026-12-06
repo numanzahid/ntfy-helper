@@ -1,4 +1,4 @@
-# ntfy-notification-helper
+# ntfy-helper
 
 > **Personal project.** I made this for my own machines and my own self-hosted
 > [ntfy](https://ntfy.sh) server. It is public so I can clone it everywhere.
@@ -37,8 +37,8 @@ installed, linked or copied anywhere else.
 
 ```bash
 cd ~/.local/bin
-git clone https://github.com/numanzahid/ntfy-notification-helper.git
-cd ntfy-notification-helper
+git clone https://github.com/numanzahid/ntfy-helper.git
+cd ntfy-helper
 cp sample.env .env && chmod 600 .env
 $EDITOR .env                                  # set URL, topic and token
 ./ntfy-notify --check                         # verifies config and server, sends nothing
@@ -50,21 +50,21 @@ Update later with `git pull` in that folder. `.env` is not tracked, so it surviv
 Use it from any script by full path:
 
 ```bash
-NTFY="$HOME/.local/bin/ntfy-notification-helper/ntfy-notify"
+NTFY="$HOME/.local/bin/ntfy-helper/ntfy-notify"
 "$NTFY" -l ok "done"
 ```
 
 The script finds `.env` next to itself, so the working directory does not matter.
 Jobs that run as another user (root cron, systemd units) need that user's own
 clone, or an absolute path to a shared one, for example
-`/home/me/.local/bin/ntfy-notification-helper/ntfy-notify`.
+`/home/me/.local/bin/ntfy-helper/ntfy-notify`.
 
 The script finds its settings in this order (first match wins):
 
 1. `$NTFY_ENV_FILE`
 2. `.env` next to the script
-3. `~/.config/ntfy-notification-helper/env`
-4. `/etc/ntfy-notification-helper/env`
+3. `~/.config/ntfy-helper/env`
+4. `/etc/ntfy-helper/env`
 
 Environment variables always override the file. Keep the file private:
 `chmod 600 .env`. The script warns if it is readable by others.
@@ -232,7 +232,7 @@ exit code is 0. Use this where a failed notification must never break the job.
 Read this part if you are a coding or automation agent working on a machine that has this tool.
 
 **Where it is.** The script is `ntfy-notify` in this folder, normally
-`~/.local/bin/ntfy-notification-helper/ntfy-notify`. Call it by full path. It is not on
+`~/.local/bin/ntfy-helper/ntfy-notify`. Call it by full path. It is not on
 `PATH` and there is nothing to install. It finds its own `.env`, so the working directory does not matter.
 
 **Rules**
@@ -247,7 +247,7 @@ Read this part if you are a coding or automation agent working on a machine that
 **Quick reference**
 
 ```bash
-NTFY="$HOME/.local/bin/ntfy-notification-helper/ntfy-notify"
+NTFY="$HOME/.local/bin/ntfy-helper/ntfy-notify"
 
 "$NTFY" --check                          # config, topic, channels, server health; sends nothing
 "$NTFY" --list-channels                  # topics that exist for this machine
@@ -317,7 +317,7 @@ Tested against my own server with its attachments turned off and a
 ### Cron
 
 ```cron
-N=/home/me/.local/bin/ntfy-notification-helper/ntfy-notify
+N=/home/me/.local/bin/ntfy-helper/ntfy-notify
 0 3 * * * /usr/local/bin/backup.sh && $N -l ok "backup ok" || $N -l error "backup FAILED"
 ```
 
@@ -331,7 +331,7 @@ Description=Notify about failure of %i
 
 [Service]
 Type=oneshot
-ExecStart=/home/me/.local/bin/ntfy-notification-helper/ntfy-notify --best-effort -l error -t "%i failed" "Unit %i failed on %H"
+ExecStart=/home/me/.local/bin/ntfy-helper/ntfy-notify --best-effort -l error -t "%i failed" "Unit %i failed on %H"
 ```
 
 Then in any service add `OnFailure=notify-failure@%n.service`.

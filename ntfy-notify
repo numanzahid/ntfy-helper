@@ -59,7 +59,7 @@ Other
   -V, --version           Version
 
 Config: first file found of $NTFY_ENV_FILE, <script dir>/.env,
-~/.config/ntfy-notification-helper/env, /etc/ntfy-notification-helper/env.
+~/.config/ntfy-helper/env, /etc/ntfy-helper/env.
 Environment variables override the file. See sample.env.
 EOF
 }
@@ -102,7 +102,7 @@ find_env_file() {
     [ -r "$NTFY_ENV_FILE" ] || return 1
     printf '%s' "$NTFY_ENV_FILE"; return 0
   fi
-  for c in "$SCRIPT_DIR/.env" "${XDG_CONFIG_HOME:-$HOME/.config}/ntfy-notification-helper/env" /etc/ntfy-notification-helper/env; do
+  for c in "$SCRIPT_DIR/.env" "${XDG_CONFIG_HOME:-$HOME/.config}/ntfy-helper/env" /etc/ntfy-helper/env; do
     if [ -r "$c" ]; then printf '%s' "$c"; return 0; fi
   done
   return 1
