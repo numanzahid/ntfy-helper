@@ -54,9 +54,9 @@ Also: `-i` icon, `-e` email, `--call`, `--no-cache`, `--no-firebase`, `-v` verbo
 ### Additional channels
 
 ```bash
-NTFY_TOPIC=myhost-alerts     # in .env
-NTFY_ADD_TOPIC1=warning      # becomes myhost-alerts-warning
-NTFY_ADD_TOPIC2=backup       # becomes myhost-alerts-backup
+NTFY_TOPIC=myhost            # in .env, the main (default) channel
+NTFY_ADD_TOPIC1=warning      # becomes myhost-warning
+NTFY_ADD_TOPIC2=backup       # becomes myhost-backup
 ```
 
 `-C warning` sends there, `-C warning,backup` to both, `-C all` to main and all extras,
@@ -77,6 +77,7 @@ text into parts titled `(1/3)`, `(2/3)`, ... Use `--long truncate` or `--long fa
 
 - Call `~/.local/bin/ntfy-helper/ntfy-notify` by full path. It is not on `PATH`.
 - Never read, print or commit `.env` (it holds the token). Use `--check` to inspect the setup.
+- Use the default channel: do not pass `-C` or `-T`. Use another channel only when the user asks for a specific channel for specific notifications.
 - Do not edit `.env` or invent channels. Use `--list-channels` and only those names.
 - Notify only for what the user asked or what needs a human: a finished long job, a failure, a decision.
 - Keep messages short, no secrets, no full logs. Pipe through `tail` if needed.
