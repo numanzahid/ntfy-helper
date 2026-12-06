@@ -29,18 +29,34 @@ machine, and only the `.env` differs.
 - Linux with `bash` 4+ and `curl`.
 - Optional: `jq` (nicer error messages), `iconv` (clean cuts in multi-byte text), `logger` (syslog on failure).
 
-## Install
+## Setup (no installer)
+
+Clone the repo into `~/.local/bin` and call the script by its path. Nothing is
+installed, linked or copied anywhere else.
 
 ```bash
+cd ~/.local/bin
 git clone https://github.com/numanzahid/ntfy-notification-helper.git
 cd ntfy-notification-helper
-./install.sh            # links ntfy-notify into ~/.local/bin and creates .env
-$EDITOR .env            # set URL, topic and token
-ntfy-notify --check     # verifies config and server, sends nothing
-ntfy-notify --test      # sends a test message
+cp sample.env .env && chmod 600 .env
+$EDITOR .env                                  # set URL, topic and token
+./ntfy-notify --check                         # verifies config and server, sends nothing
+./ntfy-notify --test                          # sends a test message
 ```
 
-For all users on a machine: `sudo ./install.sh /usr/local/bin`.
+Update later with `git pull` in that folder. `.env` is not tracked, so it survives.
+
+Use it from any script by full path:
+
+```bash
+NTFY="$HOME/.local/bin/ntfy-notification-helper/ntfy-notify"
+"$NTFY" -l ok "done"
+```
+
+The script finds `.env` next to itself, so the working directory does not matter.
+Jobs that run as another user (root cron, systemd units) need that user's own
+clone, or an absolute path to a shared one, for example
+`/home/me/.local/bin/ntfy-notification-helper/ntfy-notify`.
 
 The script finds its settings in this order (first match wins):
 
@@ -72,6 +88,8 @@ All settings live in `.env`. See [`sample.env`](sample.env) for every option wit
 | `NTFY_SYSLOG` | `0` = do not log failures to syslog | `1` |
 
 ## Usage
+
+Examples write `ntfy-notify` for short. Run it as `./ntfy-notify` inside the folder, or by full path from other places.
 
 ```text
 ntfy-notify [options] [message...]
@@ -208,7 +226,8 @@ Tested against my own server with its attachments turned off and a
 ### Cron
 
 ```cron
-0 3 * * * /usr/local/bin/backup.sh && ntfy-notify -l ok "backup ok" || ntfy-notify -l error "backup FAILED"
+N=/home/me/.local/bin/ntfy-notification-helper/ntfy-notify
+0 3 * * * /usr/local/bin/backup.sh && $N -l ok "backup ok" || $N -l error "backup FAILED"
 ```
 
 ### systemd failure hook
@@ -221,7 +240,7 @@ Description=Notify about failure of %i
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/ntfy-notify --best-effort -l error -t "%i failed" "Unit %i failed on %H"
+ExecStart=/home/me/.local/bin/ntfy-notification-helper/ntfy-notify --best-effort -l error -t "%i failed" "Unit %i failed on %H"
 ```
 
 Then in any service add `OnFailure=notify-failure@%n.service`.
@@ -230,7 +249,7 @@ Then in any service add `OnFailure=notify-failure@%n.service`.
 
 ```bash
 if ! some_command; then
-  ntfy-notify --best-effort -l error -t "some_command" "failed with exit code $?"
+  "$NTFY" --best-effort -l error -t "some_command" "failed with exit code $?"
 fi
 ```
 
@@ -247,7 +266,6 @@ fi
 | --- | --- |
 | `ntfy-notify` | The script |
 | `sample.env` | Settings template. Copy to `.env` |
-| `install.sh` | Links the script onto your PATH and creates `.env` |
 | `.gitignore` | Keeps `.env` and tokens out of git |
 
 ## Security notes
