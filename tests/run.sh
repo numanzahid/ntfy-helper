@@ -71,6 +71,9 @@ NTFY_TITLE_PREFIX= "$N" --dry-run -t Hi x 2>&1 | grep -q 'Title: Hi$'; check "em
 sed -i '/NTFY_TITLE_PREFIX/d' "$tmp/env"
 "$N" --dry-run -t Hi x 2>&1 | grep -q "Title: \[$(hostname -s)\] Hi"; check "default prefix is the short hostname" $?
 
+"$N" --version | grep -Eq "^ntfy-notify [0-9]+\.[0-9]+\.[0-9]+"; check "--version prints a version number" $?
+"$N" --check 2>&1 | grep -q "^version"; check "--check shows the version" $?
+
 if command -v shellcheck >/dev/null 2>&1; then shellcheck -S warning "$N"; check "shellcheck" $?; else echo "SKIP  shellcheck not installed"; fi
 
 echo; echo "passed $pass, failed $fail"

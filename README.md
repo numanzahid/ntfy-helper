@@ -89,6 +89,7 @@ text into parts titled `(1/3)`, `(2/3)`, ... Use `--long truncate` or `--long fa
 
 ### Exit codes
 
+Version: `ntfy-notify --version` (adds the git commit) or `--check`. History in [CHANGELOG.md](CHANGELOG.md).
 Run `tests/run.sh` after changes (offline, sends nothing).
 
 `0` sent, `1` usage error, `2` config error, `3` send failed.

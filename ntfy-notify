@@ -3,9 +3,15 @@
 # Personal tool. See README.md. Needs: bash 4+, curl. Optional: jq, iconv, logger.
 set -uo pipefail
 
-VERSION="1.0.0"
+VERSION="1.1.0"
 PROG="ntfy-notify"
 SCRIPT_DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+
+version_string() { # "1.1.0 (abc1234)" when run from a git clone, so a server shows exactly what it runs
+  local c
+  c=$(git -C "$SCRIPT_DIR" rev-parse --short HEAD 2>/dev/null) || c=""
+  printf '%s%s' "$VERSION" "${c:+ ($c)}"
+}
 
 # Exit codes: 0 ok, 1 usage error, 2 config error, 3 send failed.
 
@@ -223,7 +229,7 @@ while [ $# -gt 0 ]; do
     --test)           do_test=1; shift ;;
     --check)          do_check=1; shift ;;
     -h|--help)        usage; exit 0 ;;
-    -V|--version)     echo "$PROG $VERSION"; exit 0 ;;
+    -V|--version)     echo "$PROG $(version_string)"; exit 0 ;;
     --)               shift; msg_args+=("$@"); break ;;
     -)                msg_args+=("-"); shift ;;
     -*)               die 1 "unknown option: $1 (see --help)" ;;
@@ -295,6 +301,7 @@ resolve_targets() {
 }
 
 if [ "$do_check" = 1 ]; then
+  echo "version     : $(version_string)"
   echo "config file : ${env_file:-none found}"
   echo "server      : ${url:-NOT SET}"
   echo "topic       : ${topic:-NOT SET}"
