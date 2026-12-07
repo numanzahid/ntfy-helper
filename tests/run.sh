@@ -67,6 +67,8 @@ NTFY_ENV_FILE=$tmp/env640 "$N" --dry-run x 2>&1 | grep -q warning; check "mode 6
 
 reset; NTFY_LOG_FILE=$tmp/log/ntfy.log "$N" -t T "body text"; grep -q ' OK t1 ' "$tmp/log/ntfy.log" && ! grep -q 'body text' "$tmp/log/ntfy.log"; check "log file records sends, not message text" $?
 
+reset; HOME=$tmp/home NTFY_LOG_FILE="~/x/ntfy.log" "$N" -t T body; [ -f "$tmp/home/x/ntfy.log" ]; check "NTFY_LOG_FILE accepts ~/path" $?
+
 NTFY_TITLE_PREFIX= "$N" --dry-run -t Hi x 2>&1 | grep -q 'Title: Hi$'; check "empty NTFY_TITLE_PREFIX disables the prefix" $?
 sed -i '/NTFY_TITLE_PREFIX/d' "$tmp/env"
 "$N" --dry-run -t Hi x 2>&1 | grep -q "Title: \[$(hostname -s)\] Hi"; check "default prefix is the short hostname" $?

@@ -3,7 +3,7 @@
 # Personal tool. See README.md. Needs: bash 4+, curl. Optional: jq, iconv, logger.
 set -uo pipefail
 
-VERSION="1.1.0"
+VERSION="1.1.1"
 PROG="ntfy-notify"
 SCRIPT_DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 
@@ -250,6 +250,7 @@ else
   [ -n "${NTFY_ENV_FILE:-}" ] && die 2 "NTFY_ENV_FILE is not readable: $NTFY_ENV_FILE"
 fi
 
+[ -n "${NTFY_LOG_FILE:-}" ] && NTFY_LOG_FILE=${NTFY_LOG_FILE/#\~\//$HOME/}   # allow ~/path
 url=${NTFY_URL:-}
 url=${url%/}
 topic=${topic_arg:-${NTFY_TOPIC:-}}

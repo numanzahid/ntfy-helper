@@ -3,6 +3,10 @@
 Version is in `ntfy-notify` (`VERSION=`). Check what a machine runs: `ntfy-notify --version`
 (shows the git commit too) or `ntfy-notify --check`.
 
+## 1.1.1
+
+- `NTFY_LOG_FILE` accepts `~/path`.
+
 ## 1.1.0
 
 - Additional channels: `NTFY_ADD_TOPICn` and `-C`, `--list-channels`.
