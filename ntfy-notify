@@ -3,7 +3,7 @@
 # Personal tool. See README.md. Needs: bash 4+, curl. Optional: jq, iconv, logger.
 set -uo pipefail
 
-VERSION="1.2.1"
+VERSION="1.3.0"
 PROG="ntfy-notify"
 SCRIPT_DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 

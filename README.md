@@ -91,6 +91,8 @@ by itself. Treat message text as untrusted input and never run it as a command.
 - `NTFY_LOG_FILE=/path/ntfy.log` keeps a one-line log of every send, skip and failure (never the message text).
 - Always pass `--key NAME` with `--once-per` in cron jobs. Without it the key is a hash of topic, title and text, so text that changes each run (a timestamp, a counter) is never recognised as a repeat.
 - `--once-per` keeps its state in `~/.local/state/ntfy-helper` (override with `NTFY_STATE_DIR`).
+- With `-f` or `-A` and no text the script does not read stdin. File uploads may take up to `NTFY_UPLOAD_TIMEOUT` (300s); `--file` carries the text in a header, so it is limited to 1000 bytes (a warning is printed when cut).
+- Retries (`NTFY_RETRIES`) follow network errors, 429 and 5xx. After a timeout the server may already have the message, so rarely one arrives twice.
 - With no message argument the script waits up to `NTFY_STDIN_TIMEOUT` (30s) for piped input, then gives up. `-` waits without a limit.
 - The `.env` warning appears only when others can read it, so group-readable (mode 640) is fine.
 
