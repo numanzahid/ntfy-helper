@@ -119,6 +119,35 @@ NTFY_TIMEOUT=abc "$N" --dry-run x >/dev/null 2>&1; [ $? -eq 2 ]; check "non-nume
 NTFY_RETRIES=-1 "$N" --dry-run x >/dev/null 2>&1; [ $? -eq 2 ]; check "negative NTFY_RETRIES is exit 2" $?
 NTFY_STDIN_TIMEOUT=x "$N" --dry-run x >/dev/null 2>&1; [ $? -eq 2 ]; check "non-numeric NTFY_STDIN_TIMEOUT is exit 2" $?
 
+# --- stage 3: upload timeout, --file limit, listen, once-per ---
+reset
+"$N" -f "$tmp/f.txt" x >/dev/null 2>&1; [ "$(cat "$CAP/mvals")" = 300 ]; check "file upload uses the upload timeout (300)" $?
+reset
+NTFY_UPLOAD_TIMEOUT=900 "$N" -f "$tmp/f.txt" x >/dev/null 2>&1; [ "$(cat "$CAP/mvals")" = 900 ]; check "NTFY_UPLOAD_TIMEOUT is honored" $?
+reset
+"$N" x >/dev/null 2>&1; [ "$(cat "$CAP/mvals")" = 10 ]; check "plain message uses NTFY_TIMEOUT (10)" $?
+NTFY_UPLOAD_TIMEOUT=abc "$N" --dry-run x >/dev/null 2>&1; [ $? -eq 2 ]; check "non-numeric NTFY_UPLOAD_TIMEOUT is exit 2" $?
+reset
+w=$("$N" -f "$tmp/f.txt" "$(head -c 1500 /dev/zero | tr '\0' a)" 2>&1 >/dev/null)
+echo "$w" | grep -q 'limited to 1000 bytes'; check "--file warns when it cuts the message" $?
+
+reset
+printf '%s\n' '{"id":"o1","time":1765000000,"event":"open","topic":"t1"}' \
+  '{"id":"a","time":1765000000,"event":"message","topic":"t1","message":"first"}' \
+  '{"id":"b","time":1765000001,"event":"message","topic":"t1","message":"second"}' \
+  '{"id":"b","time":1765000001,"event":"message","topic":"t1","message":"second"}' > "$tmp/ev2"
+out=$(FAKE_STDOUT=$tmp/ev2 timeout 8 "$N" --listen 2>/dev/null)
+[ "$(echo "$out" | grep -c second)" = 1 ] && [ "$(echo "$out" | grep -c first)" = 1 ]; check "--listen prints a repeated message once, across reconnects" $?
+sed -n 2p "$CAP/urls" | grep -q 'since=b$'; check "--listen resumes after the last message id" $?
+
+reset
+k=$(head -c 300 /dev/zero | tr '\0' k)
+"$N" --once-per 1h --key "$k" a; "$N" --once-per 1h --key "$k" a; [ "$(wc -l < "$CAP/urls")" = 1 ]; check "--once-per works with a very long --key" $?
+reset
+for i in 1 2 3 4 5; do "$N" --once-per 1h --key race x & done; wait
+[ "$(wc -l < "$CAP/urls")" = 1 ]; check "--once-per: concurrent runs send once" $?
+"$N" --dry-run --once-per 1h --key race x 2>&1 | grep -q 'would be skipped'; check "--dry-run says when --once-per would skip" $?
+
 if command -v shellcheck >/dev/null 2>&1; then shellcheck -S warning "$N"; check "shellcheck" $?; else echo "SKIP  shellcheck not installed"; fi
 
 echo; echo "passed $pass, failed $fail"

@@ -135,6 +135,19 @@ format_events() { # one line per message, or raw JSON
   jq -r --unbuffered 'select(.event == "message") | "\(.time | localtime | strftime("%F %T")) \(.topic) \(if .title then .title + ": " else "" end)\(.message)"'
 }
 
+track_events() { # --listen: drop messages already printed (after a reconnect), remember the last id
+  local line id
+  while IFS= read -r line; do
+    if [[ $line == *'"event":"message"'* ]] && [[ $line =~ \"id\":\"([^\"]+)\" ]]; then
+      id=${BASH_REMATCH[1]}
+      grep -qxF -- "$id" "$tmp/seen" 2>/dev/null && continue
+      printf '%s\n' "$id" >> "$tmp/seen"
+      printf '%s' "$id" > "$tmp/last"
+    fi
+    printf '%s\n' "$line"
+  done
+}
+
 receive_messages() { # --read (poll once) or --listen (stream, reconnects)
   local csv qs rc started
   csv=$(IFS=,; printf '%s' "${targets[*]}")
@@ -142,11 +155,12 @@ receive_messages() { # --read (poll once) or --listen (stream, reconnects)
     while :; do
       started=$(date +%s)
       qs=""; [ -n "$since" ] && qs="?since=$since"
-      curl -sS -f -N --connect-timeout 5 -K <(auth_config) "$url/$csv/json$qs" 2>"$tmp/curl.err" | format_events
+      curl -sS -f -N --connect-timeout 5 -K <(auth_config) "$url/$csv/json$qs" 2>"$tmp/curl.err" | track_events | format_events
       rc=${PIPESTATUS[0]}
       if [ "$rc" = 22 ]; then die 3 "listen failed: this account may not read $csv (check its access rights)"; fi
       [ -s "$tmp/curl.err" ] && { printf '%s: connection lost, retrying: %s\n' "$PROG" "$(head -c 150 "$tmp/curl.err")" >&2; }
-      since=$started; sleep 5
+      if [ -s "$tmp/last" ]; then since=$(<"$tmp/last"); else since=$started; fi   # resume after the last message seen
+      sleep 5
     done
   else
     curl -sS -f -m "$timeout" -K <(auth_config) "$url/$csv/json?poll=1&since=${since:-10m}" 2>"$tmp/curl.err" | format_events
@@ -314,10 +328,11 @@ url=${url%/}
 topic=${topic_arg:-${NTFY_TOPIC:-}}
 timeout=${NTFY_TIMEOUT:-10}
 retries=${NTFY_RETRIES:-2}
+upload_timeout=${NTFY_UPLOAD_TIMEOUT:-300}   # whole-transfer limit when a file is uploaded
 max_bytes=${NTFY_MAX_BYTES:-4000}
 long_mode=${long_mode:-${NTFY_LONG_MODE:-split}}
 [ "${NTFY_BEST_EFFORT:-0}" = 1 ] && best_effort=1   # from the env file
-for v in timeout retries; do
+for v in timeout retries upload_timeout; do
   [[ ${!v} =~ ^[0-9]+$ ]] || die 2 "NTFY_${v^^} must be a whole number, got: ${!v}"
 done
 [[ ${NTFY_STDIN_TIMEOUT:-30} =~ ^[0-9]+$ ]] || die 2 "NTFY_STDIN_TIMEOUT must be a whole number, got: $NTFY_STDIN_TIMEOUT"
@@ -472,6 +487,7 @@ parts=()
 if [ -n "$file" ]; then
   # message travels in a header, keep it short
   if [ "$size" -gt 1000 ]; then
+    printf '%s: warning: with --file the message is limited to 1000 bytes (%s given), cutting it\n' "$PROG" "$size" >&2
     head -c 1000 "$tmp/body" | iconv -f UTF-8 -t UTF-8 -c 2>/dev/null > "$tmp/body.cut" || head -c 1000 "$tmp/body" > "$tmp/body.cut"
     mv "$tmp/body.cut" "$tmp/body"
   fi
@@ -498,7 +514,8 @@ fi
 # ---- send ---------------------------------------------------------------------
 
 send_part() { # send_part BODYFILE TITLE
-  local bodyfile=$1 ptitle=$2 cur_topic=$3 hdrs=() data=() attempt=0 http rc err msg
+  local bodyfile=$1 ptitle=$2 cur_topic=$3 hdrs=() data=() attempt=0 http rc err msg max_time=$timeout
+  [ -n "$file" ] && max_time=$upload_timeout   # a big upload needs more than the request timeout
 
   [ -n "$ptitle" ] && hdrs+=(-H "Title: $(enc_header "$ptitle")")
   [ -n "$prio" ] && hdrs+=(-H "Priority: $prio")
@@ -533,7 +550,7 @@ send_part() { # send_part BODYFILE TITLE
   fi
 
   while :; do
-    http=$(curl -sS -m "$timeout" --connect-timeout 5 -o "$tmp/resp" -w '%{http_code}' \
+    http=$(curl -sS -m "$max_time" --connect-timeout 5 -o "$tmp/resp" -w '%{http_code}' \
       -K <(auth_config) ${hdrs[@]+"${hdrs[@]}"} "${data[@]}" "$url/$cur_topic" 2>"$tmp/curl.err")
     rc=$?
     if [ "$rc" = 0 ] && [ "$http" = 200 ]; then
@@ -541,7 +558,8 @@ send_part() { # send_part BODYFILE TITLE
       log_file OK "$cur_topic bytes=$(wc -c < "$bodyfile")${ptitle:+ title=\"$ptitle\"}"
       return 0
     fi
-    # retry on network errors, rate limit and server errors
+    # Retry on network errors, rate limit and server errors. A timeout may mean the server did get
+    # the message, so a retry can deliver it twice; a duplicate is better than a lost alert.
     if { [ "$rc" != 0 ] || [ "$http" = 429 ] || [ "${http:-0}" -ge 500 ] 2>/dev/null; } && [ "$attempt" -lt "$retries" ]; then
       attempt=$((attempt + 1)); sleep $((attempt * 2)); continue
     fi
@@ -568,14 +586,23 @@ state_file="" state_dir=""
 if [ -n "$once_secs" ]; then
   k=${key:-$(printf '%s|%s|%s' "${targets[*]}" "$title" "$body" | sha1sum | cut -c1-16)}
   k=${k//[!A-Za-z0-9._-]/_}
+  if [ ${#k} -gt 100 ]; then k="${k:0:80}-$(printf '%s' "$k" | sha1sum | cut -c1-16)"; fi   # keep file names short
   state_dir=${NTFY_STATE_DIR:-${XDG_STATE_HOME:-${HOME:-/tmp}/.local/state}/ntfy-helper}
   state_file=$state_dir/once-$k
+  # serialize runs with the same key, so two at once do not both send
+  if command -v flock >/dev/null 2>&1 && mkdir -p "$state_dir" 2>/dev/null && { exec 9>"$state_dir/lock-$k"; } 2>/dev/null; then
+    flock -w 60 9 || true
+  fi
   if [ -f "$state_file" ]; then
     last=$(cat "$state_file" 2>/dev/null); last=${last:-0}; now=$(date +%s)
     if [ $((now - last)) -lt "$once_secs" ]; then
-      [ "$verbose" = 1 ] && echo "skipped: '$k' was sent $((now - last))s ago (once per $once_per)" >&2
-      log_file SKIP "$k once-per=$once_per"
-      exit 0
+      if [ "$dry_run" = 1 ]; then
+        echo "dry run: would be skipped, '$k' was sent $((now - last))s ago (once per $once_per)" >&2
+      else
+        [ "$verbose" = 1 ] && echo "skipped: '$k' was sent $((now - last))s ago (once per $once_per)" >&2
+        log_file SKIP "$k once-per=$once_per"
+        exit 0
+      fi
     fi
   fi
 fi
