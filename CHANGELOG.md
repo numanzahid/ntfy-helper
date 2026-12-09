@@ -3,6 +3,10 @@
 Version is in `ntfy-notify` (`VERSION=`). Check what a machine runs: `ntfy-notify --version`
 (shows the git commit too) or `ntfy-notify --check`.
 
+## 1.3.1
+
+- Works with `HOME` unset (cron `env -i`, minimal systemd units): the `.env` next to the script is still found, the `~/.config` path is skipped, and `NTFY_LOG_FILE=~/...` no longer aborts.
+
 ## 1.3.0
 
 - `--option=value` works for options that take a value (`--title=Hi`).

@@ -3,7 +3,7 @@
 # Personal tool. See README.md. Needs: bash 4+, curl. Optional: jq, iconv, logger.
 set -uo pipefail
 
-VERSION="1.3.0"
+VERSION="1.3.1"
 PROG="ntfy-notify"
 SCRIPT_DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 
@@ -195,12 +195,12 @@ load_env_file() { # set NTFY_* variables from file, only when not already set
 }
 
 find_env_file() {
-  local c
+  local c cfg=${XDG_CONFIG_HOME:-${HOME:+$HOME/.config}}   # empty when neither is set (cron, minimal units)
   if [ -n "${NTFY_ENV_FILE:-}" ]; then
     [ -r "$NTFY_ENV_FILE" ] || return 1
     printf '%s' "$NTFY_ENV_FILE"; return 0
   fi
-  for c in "$SCRIPT_DIR/.env" "${XDG_CONFIG_HOME:-$HOME/.config}/ntfy-helper/env" /etc/ntfy-helper/env; do
+  for c in "$SCRIPT_DIR/.env" ${cfg:+"$cfg/ntfy-helper/env"} /etc/ntfy-helper/env; do
     if [ -r "$c" ]; then printf '%s' "$c"; return 0; fi
   done
   return 1
@@ -322,7 +322,7 @@ else
   [ -n "${NTFY_ENV_FILE:-}" ] && die 2 "NTFY_ENV_FILE is not readable: $NTFY_ENV_FILE"
 fi
 
-[ -n "${NTFY_LOG_FILE:-}" ] && NTFY_LOG_FILE=${NTFY_LOG_FILE/#\~\//$HOME/}   # allow ~/path
+[ -n "${NTFY_LOG_FILE:-}" ] && [ -n "${HOME:-}" ] && NTFY_LOG_FILE=${NTFY_LOG_FILE/#\~\//$HOME/}   # allow ~/path
 url=${NTFY_URL:-}
 url=${url%/}
 topic=${topic_arg:-${NTFY_TOPIC:-}}

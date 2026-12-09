@@ -148,6 +148,14 @@ for i in 1 2 3 4 5; do "$N" --once-per 1h --key race x & done; wait
 [ "$(wc -l < "$CAP/urls")" = 1 ]; check "--once-per: concurrent runs send once" $?
 "$N" --dry-run --once-per 1h --key race x 2>&1 | grep -q 'would be skipped'; check "--dry-run says when --once-per would skip" $?
 
+# --- HOME unset ---
+mkdir -p "$tmp/nohome"; cp "$N" "$tmp/nohome/ntfy-notify"; cp "$tmp/env" "$tmp/nohome/.env"
+env -u HOME -u NTFY_ENV_FILE -u XDG_CONFIG_HOME "$tmp/nohome/ntfy-notify" --dry-run x 2>&1 | grep -q 'POST https://ntfy.invalid/t1'; check "HOME unset: .env next to the script is still found" $?
+env -u HOME -u NTFY_ENV_FILE -u XDG_CONFIG_HOME "$tmp/nohome/ntfy-notify" --dry-run x 2>&1 | grep -q 'unbound'; [ $? -ne 0 ]; check "HOME unset: no unbound variable error" $?
+env -u HOME NTFY_LOG_FILE='~/x/ntfy.log' "$N" --dry-run x 2>&1 | grep -q 'unbound'; [ $? -ne 0 ]; check "HOME unset: NTFY_LOG_FILE with ~/ does not abort" $?
+env -u HOME NTFY_LOG_FILE='~/x/ntfy.log' "$N" --dry-run x >/dev/null 2>&1; [ $? -eq 0 ]; check "HOME unset: dry run still succeeds" $?
+env -u HOME -u NTFY_ENV_FILE -u XDG_CONFIG_HOME NTFY_URL=https://ntfy.invalid NTFY_TOPIC=t9 "$tmp/nohome/ntfy-notify" --list-channels 2>&1 | grep -q 'main -> t9'; check "HOME unset: environment-only config works" $?
+
 if command -v shellcheck >/dev/null 2>&1; then shellcheck -S warning "$N"; check "shellcheck" $?; else echo "SKIP  shellcheck not installed"; fi
 
 echo; echo "passed $pass, failed $fail"
