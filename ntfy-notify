@@ -3,7 +3,7 @@
 # Personal tool. See README.md. Needs: bash 4+, curl. Optional: jq, iconv, logger.
 set -uo pipefail
 
-VERSION="1.1.1"
+VERSION="1.2.0"
 PROG="ntfy-notify"
 SCRIPT_DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 
@@ -59,6 +59,13 @@ Long messages (body limit: NTFY_MAX_BYTES, default 4000)
 Repeat suppression
       --once-per TIME     Skip if the same alert was sent within TIME (30s, 15m, 1h, 1d)
       --key NAME          Name of the alert for --once-per (default: hash of topic, title, text)
+
+Receiving (the account needs read access to the topic)
+      --read              Print recent messages from the topic(s) and exit
+      --listen            Keep running and print new messages as they arrive
+      --since WHEN        For --read/--listen: 10m, 2h, unix time, message id or "all"
+                          (--read default 10m, --listen default only new ones)
+      --json              Print raw JSON events instead of one line per message
 
 Other
   -v, --verbose           Print what was sent
@@ -119,6 +126,31 @@ split_utf8() { # split_utf8 FILE MAX PREFIX: chunks of at most MAX bytes, cut at
     fi
     off=$((off + n))
   done
+}
+
+format_events() { # one line per message, or raw JSON
+  if [ "$json_out" = 1 ] || ! command -v jq >/dev/null 2>&1; then cat; return; fi
+  jq -r --unbuffered 'select(.event == "message") | "\(.time | localtime | strftime("%F %T")) \(.topic) \(if .title then "[" + .title + "] " else "" end)\(.message)"'
+}
+
+receive_messages() { # --read (poll once) or --listen (stream, reconnects)
+  local csv qs rc started
+  csv=$(IFS=,; printf '%s' "${targets[*]}")
+  if [ "$do_listen" = 1 ]; then
+    while :; do
+      started=$(date +%s)
+      qs=""; [ -n "$since" ] && qs="?since=$since"
+      curl -sS -f -N --connect-timeout 5 -K <(auth_config) "$url/$csv/json$qs" 2>"$tmp/curl.err" | format_events
+      rc=${PIPESTATUS[0]}
+      if [ "$rc" = 22 ]; then die 3 "listen failed: this account may not read $csv (check its access rights)"; fi
+      [ -s "$tmp/curl.err" ] && { printf '%s: connection lost, retrying: %s\n' "$PROG" "$(head -c 150 "$tmp/curl.err")" >&2; }
+      since=$started; sleep 5
+    done
+  else
+    curl -sS -f -m "$timeout" -K <(auth_config) "$url/$csv/json?poll=1&since=${since:-10m}" 2>"$tmp/curl.err" | format_events
+    rc=${PIPESTATUS[0]}
+    [ "$rc" = 0 ] || die 3 "read failed: $(head -c 200 "$tmp/curl.err") (the account needs read access to $csv)"
+  fi
 }
 
 # ---- config -----------------------------------------------------------------
@@ -191,7 +223,7 @@ auth_config() { # curl config on a pipe, keeps secrets out of ps
 # ---- options ----------------------------------------------------------------
 
 title="" prio="" level="" tags="" click="" icon="" delay="" email="" call=""
-topic_arg="" channel_req=() list_channels=0 once_per="" key="" file="" attach_url="" filename="" long_mode=""
+topic_arg="" channel_req=() list_channels=0 once_per="" key="" do_read=0 do_listen=0 since="" json_out=0 file="" attach_url="" filename="" long_mode=""
 markdown=0 no_cache=0 no_firebase=0 verbose=0 dry_run=0 best_effort=0
 do_test=0 do_check=0
 actions=()
@@ -221,6 +253,10 @@ while [ $# -gt 0 ]; do
     -A|--attach-url)  need "$1" $#; attach_url=$2; shift 2 ;;
     -n|--filename)    need "$1" $#; filename=$2; shift 2 ;;
     --long)           need "$1" $#; long_mode=$2; shift 2 ;;
+    --read)           do_read=1; shift ;;
+    --listen)         do_listen=1; shift ;;
+    --since)          need "$1" $#; since=$2; shift 2 ;;
+    --json)           json_out=1; shift ;;
     --once-per)       need "$1" $#; once_per=$2; shift 2 ;;
     --key)            need "$1" $#; key=$2; shift 2 ;;
     -v|--verbose)     verbose=1; shift ;;
@@ -377,6 +413,11 @@ fi
 
 tmp=$(mktemp -d) || die 2 "cannot create temp dir"
 trap 'rm -rf "$tmp"' EXIT
+
+if [ "$do_read" = 1 ] || [ "$do_listen" = 1 ]; then
+  receive_messages
+  exit 0
+fi
 
 if [ "$do_test" = 1 ]; then
   body="Test message from $(hostname) at $(date '+%F %T %Z')"

@@ -17,6 +17,7 @@ done
 n=$(find "$CAP" -name 'body.*' | wc -l)
 [ -n "$body" ] && cp "$body" "$CAP/body.$((n + 1))"
 [ -n "$out" ] && : > "$out"
+if [ -z "$out" ] && [ -n "${FAKE_STDOUT:-}" ]; then cat "$FAKE_STDOUT"; exit 0; fi
 printf 200
 FAKE
 chmod +x "$tmp/bin/curl"
@@ -75,6 +76,11 @@ sed -i '/NTFY_TITLE_PREFIX/d' "$tmp/env"
 
 "$N" --version | grep -Eq "^ntfy-notify [0-9]+\.[0-9]+\.[0-9]+"; check "--version prints a version number" $?
 "$N" --check 2>&1 | grep -q "^version"; check "--check shows the version" $?
+
+printf '%s\n' '{"id":"a","time":1765000000,"event":"open","topic":"t1"}' '{"id":"b","time":1765000000,"event":"message","topic":"t1","title":"Hi","message":"hello there"}' > "$tmp/events"
+FAKE_STDOUT=$tmp/events "$N" --read 2>&1 | grep -q 't1 \[Hi\] hello there'; check "--read prints one line per message" $?
+FAKE_STDOUT=$tmp/events "$N" --read --json 2>&1 | grep -q '"event":"message"'; check "--read --json prints raw events" $?
+FAKE_STDOUT=$tmp/events "$N" --read -C warn 2>&1 | grep -c 'open' | grep -q '^0$'; check "--read hides non-message events" $?
 
 if command -v shellcheck >/dev/null 2>&1; then shellcheck -S warning "$N"; check "shellcheck" $?; else echo "SKIP  shellcheck not installed"; fi
 

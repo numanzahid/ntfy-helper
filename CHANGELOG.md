@@ -3,6 +3,10 @@
 Version is in `ntfy-notify` (`VERSION=`). Check what a machine runs: `ntfy-notify --version`
 (shows the git commit too) or `ntfy-notify --check`.
 
+## 1.2.0
+
+- Receiving: `--read` (recent messages), `--listen` (stream), `--since`, `--json`. Needs an account with read access.
+
 ## 1.1.1
 
 - `NTFY_LOG_FILE` accepts `~/path`.
