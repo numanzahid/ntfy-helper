@@ -3,7 +3,7 @@
 # Personal tool. See README.md. Needs: bash 4+, curl. Optional: jq, iconv, logger.
 set -uo pipefail
 
-VERSION="1.2.0"
+VERSION="1.2.1"
 PROG="ntfy-notify"
 SCRIPT_DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 
@@ -130,7 +130,7 @@ split_utf8() { # split_utf8 FILE MAX PREFIX: chunks of at most MAX bytes, cut at
 
 format_events() { # one line per message, or raw JSON
   if [ "$json_out" = 1 ] || ! command -v jq >/dev/null 2>&1; then cat; return; fi
-  jq -r --unbuffered 'select(.event == "message") | "\(.time | localtime | strftime("%F %T")) \(.topic) \(if .title then "[" + .title + "] " else "" end)\(.message)"'
+  jq -r --unbuffered 'select(.event == "message") | "\(.time | localtime | strftime("%F %T")) \(.topic) \(if .title then .title + ": " else "" end)\(.message)"'
 }
 
 receive_messages() { # --read (poll once) or --listen (stream, reconnects)

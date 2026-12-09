@@ -78,7 +78,7 @@ sed -i '/NTFY_TITLE_PREFIX/d' "$tmp/env"
 "$N" --check 2>&1 | grep -q "^version"; check "--check shows the version" $?
 
 printf '%s\n' '{"id":"a","time":1765000000,"event":"open","topic":"t1"}' '{"id":"b","time":1765000000,"event":"message","topic":"t1","title":"Hi","message":"hello there"}' > "$tmp/events"
-FAKE_STDOUT=$tmp/events "$N" --read 2>&1 | grep -q 't1 \[Hi\] hello there'; check "--read prints one line per message" $?
+FAKE_STDOUT=$tmp/events "$N" --read 2>&1 | grep -q 't1 Hi: hello there'; check "--read prints one line per message" $?
 FAKE_STDOUT=$tmp/events "$N" --read --json 2>&1 | grep -q '"event":"message"'; check "--read --json prints raw events" $?
 FAKE_STDOUT=$tmp/events "$N" --read -C warn 2>&1 | grep -c 'open' | grep -q '^0$'; check "--read hides non-message events" $?
 

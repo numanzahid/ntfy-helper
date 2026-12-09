@@ -3,6 +3,10 @@
 Version is in `ntfy-notify` (`VERSION=`). Check what a machine runs: `ntfy-notify --version`
 (shows the git commit too) or `ntfy-notify --check`.
 
+## 1.2.1
+
+- `--read` and `--listen` print `title: text` (no extra brackets around titles that already have a prefix).
+
 ## 1.2.0
 
 - Receiving: `--read` (recent messages), `--listen` (stream), `--since`, `--json`. Needs an account with read access.
