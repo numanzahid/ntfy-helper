@@ -21,7 +21,8 @@ Usage: ntfy-notify [options] [message...]
        command | ntfy-notify [options]
 
 Message: arguments, or stdin when no arguments are given (waits NTFY_STDIN_TIMEOUT, default 30s)
-or when "-" is given (waits without limit).
+or when "-" is given (waits without limit). With -f or -A and no text, stdin is not read.
+Options that take a value also accept --option=value.
 
 Content
   -t, --title TEXT        Notification title
@@ -156,15 +157,20 @@ receive_messages() { # --read (poll once) or --listen (stream, reconnects)
 # ---- config -----------------------------------------------------------------
 
 load_env_file() { # set NTFY_* variables from file, only when not already set
-  local f=$1 line key val
+  local f=$1 line key val n=0
   while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
     line=${line%$'\r'}
+    line=${line#"${line%%[![:space:]]*}"}   # allow leading whitespace
     case $line in ''|'#'*) continue ;; esac
     line=${line#export }
     key=${line%%=*}
     val=${line#*=}
     [[ $key =~ ^ADD_TOPIC[0-9]+$ ]] && key=NTFY_$key
-    [[ $key =~ ^NTFY_[A-Z0-9_]+$ ]] || continue
+    if [ "$key" = "$line" ] || ! [[ $key =~ ^NTFY_[A-Z0-9_]+$ ]]; then
+      printf '%s: warning: %s line %d ignored (expected NTFY_NAME=value)\n' "$PROG" "$f" "$n" >&2
+      continue
+    fi
     val=${val%"${val##*[![:space:]]}"}
     if [[ $val == \"*\" && ${#val} -ge 2 ]]; then val=${val:1:${#val}-2}
     elif [[ $val == \'*\' && ${#val} -ge 2 ]]; then val=${val:1:${#val}-2}
@@ -187,9 +193,9 @@ find_env_file() {
 
 # ---- helpers ----------------------------------------------------------------
 
-enc_header() { # RFC 2047 encode when the value has non-ASCII bytes
+enc_header() { # RFC 2047 encode when the value has non-ASCII bytes or line breaks
   local v=$1
-  if printf '%s' "$v" | LC_ALL=C grep -q '[^ -~]'; then
+  if [ "$v" != "${v//[$'\n\r']/}" ] || printf '%s' "$v" | LC_ALL=C grep -q '[^ -~]'; then
     printf '=?UTF-8?B?%s?=' "$(printf '%s' "$v" | base64 | tr -d '\n')"
   else
     printf '%s' "$v"
@@ -230,6 +236,20 @@ actions=()
 msg_args=()
 
 need() { [ "$2" -ge 2 ] || die 1 "option $1 needs a value (see --help)"; }
+
+# allow --option=value for options that take a value
+expanded=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --) expanded+=("$@"); break ;;
+    --title=*|--priority=*|--level=*|--tags=*|--click=*|--action=*|--icon=*|--topic=*|--channel=*|\
+    --delay=*|--email=*|--call=*|--file=*|--attach-url=*|--filename=*|--long=*|--since=*|--once-per=*|--key=*)
+      expanded+=("${1%%=*}" "${1#*=}") ;;
+    *) expanded+=("$1") ;;
+  esac
+  shift
+done
+set -- ${expanded[@]+"${expanded[@]}"}
 
 while [ $# -gt 0 ]; do
   case $1 in
@@ -423,8 +443,10 @@ if [ "$do_test" = 1 ]; then
   body="Test message from $(hostname) at $(date '+%F %T %Z')"
   [ -n "$title" ] || title="$PROG test"
   [ -n "$level" ] || { prio=${prio:-3}; all_tags=${all_tags:-$(join_csv test_tube)}; }
+elif [ ${#msg_args[@]} -eq 0 ] && { [ -n "$file" ] || [ -n "$attach_url" ]; }; then
+  body=""   # attachment without text: do not wait for stdin
 elif [ ${#msg_args[@]} -eq 0 ] || { [ ${#msg_args[@]} -eq 1 ] && [ "${msg_args[0]}" = "-" ]; }; then
-  if [ -t 0 ] && [ -z "$file" ]; then die 1 "no message given (see --help)"; fi
+  if [ -t 0 ] && [ -z "$file" ] && [ -z "$attach_url" ]; then die 1 "no message given (see --help)"; fi
   if [ -t 0 ]; then body=""
   elif [ ${#msg_args[@]} -eq 0 ] && command -v timeout >/dev/null 2>&1; then
     st=${NTFY_STDIN_TIMEOUT:-30}

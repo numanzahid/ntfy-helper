@@ -10,13 +10,17 @@ pass=0 fail=0
 mkdir -p "$tmp/bin" "$tmp/cap"
 cat > "$tmp/bin/curl" <<'FAKE'
 #!/usr/bin/env bash
-out="" body=""
+out="" body="" ff=""
+for last; do :; done; echo "$last" >> "$CAP/urls"
 while [ $# -gt 0 ]; do
-  case $1 in -o) out=$2; shift 2 ;; --data-binary) body=${2#@}; shift 2 ;; -T) body=$2; shift 2 ;; -K|-m|--connect-timeout|-w|-H|-X) shift 2 ;; *) shift ;; esac
+  case $1 in -o) out=$2; shift 2 ;; --data-binary) body=${2#@}; shift 2 ;; -T) body=$2; shift 2 ;;
+    -H) echo "$2" >> "$CAP/hdrs"; shift 2 ;; -m) echo "$2" >> "$CAP/mvals"; shift 2 ;;
+    -K|--connect-timeout|-w|-X) shift 2 ;; -f) ff=1; shift ;; *) shift ;; esac
 done
 n=$(find "$CAP" -name 'body.*' | wc -l)
 [ -n "$body" ] && cp "$body" "$CAP/body.$((n + 1))"
 [ -n "$out" ] && : > "$out"
+if [ -z "$out" ] && [ -n "${FAKE_FAIL:-}" ] && [ -n "$ff" ]; then echo "curl: (22) HTTP 502" >&2; exit 22; fi
 if [ -z "$out" ] && [ -n "${FAKE_STDOUT:-}" ]; then cat "$FAKE_STDOUT"; exit 0; fi
 printf 200
 FAKE
@@ -30,7 +34,7 @@ check() { # check NAME CONDITION-EXIT-CODE
   if [ "$2" = 0 ]; then pass=$((pass + 1)); echo "PASS  $1"; else fail=$((fail + 1)); echo "FAIL  $1"; fi
 }
 sent() { find "$CAP" -name 'body.*' | wc -l; }
-reset() { rm -f "$CAP"/body.*; rm -rf "$tmp/state"; }
+reset() { rm -f "$CAP"/body.* "$CAP"/hdrs "$CAP"/urls "$CAP"/mvals; rm -rf "$tmp/state"; }
 
 out=$("$N" --dry-run -l warn -t Hi "text" 2>&1)
 echo "$out" | grep -q 'POST https://ntfy.invalid/t1' && echo "$out" | grep -q 'Title: \[test\] Hi' && echo "$out" | grep -q 'Priority: 4'; check "dry run shows topic, prefix, level" $?
@@ -81,6 +85,26 @@ printf '%s\n' '{"id":"a","time":1765000000,"event":"open","topic":"t1"}' '{"id":
 FAKE_STDOUT=$tmp/events "$N" --read 2>&1 | grep -q 't1 Hi: hello there'; check "--read prints one line per message" $?
 FAKE_STDOUT=$tmp/events "$N" --read --json 2>&1 | grep -q '"event":"message"'; check "--read --json prints raw events" $?
 FAKE_STDOUT=$tmp/events "$N" --read -C warn 2>&1 | grep -c 'open' | grep -q '^0$'; check "--read hides non-message events" $?
+
+# --- stage 1: input handling ---
+reset
+( sleep 3 ) | NTFY_STDIN_TIMEOUT=1 "$N" -f "$tmp/f.txt" >/dev/null 2>&1; rc=$?
+[ "$rc" = 0 ] && [ "$(sent)" = 1 ]; check "-f without a message does not wait for stdin" $?
+reset
+( sleep 3 ) | NTFY_STDIN_TIMEOUT=1 "$N" -A https://example.com/a.png >/dev/null 2>&1; [ $? = 0 ]; check "-A without a message does not wait for stdin" $?
+reset
+"$N" -f "$tmp/f.txt" $'line1\nline2' >/dev/null 2>&1
+m=$(grep '^Message: ' "$CAP/hdrs" | head -1); m=${m#Message: =?UTF-8?B?}; m=${m%?=}
+[ "$(printf '%s' "$m" | base64 -d)" = $'line1\nline2' ]; check "multi-line --file message is encoded in the header" $?
+[ "$(wc -l < "$CAP/hdrs")" = "$(grep -c . "$CAP/hdrs")" ]; check "no header contains a raw line break" $?
+"$N" --dry-run --title=Hi --priority=high x 2>&1 | grep -q 'Title: .*Hi$'; check "--title=value works" $?
+"$N" --dry-run --priority=high x 2>&1 | grep -q 'Priority: 4'; check "--priority=value works" $?
+"$N" --dry-run -- --title=x 2>&1 | grep -q 'body: 9 bytes'; check "-- keeps --title=x as message text" $?
+printf '  NTFY_URL=https://ntfy.invalid\n\tNTFY_TOPIC=indent\n' > "$tmp/env_ws"; chmod 600 "$tmp/env_ws"
+NTFY_ENV_FILE=$tmp/env_ws "$N" --dry-run x 2>&1 | grep -q 'POST https://ntfy.invalid/indent'; check "indented env lines are read" $?
+printf 'NTFY_URL=https://ntfy.invalid\nNTFY_TOPIC=t\nJUNK\nFOO=bar\n' > "$tmp/env_bad"; chmod 600 "$tmp/env_bad"
+w=$(NTFY_ENV_FILE=$tmp/env_bad "$N" --dry-run x 2>&1 >/dev/null)
+echo "$w" | grep -q 'line 3 ignored' && echo "$w" | grep -q 'line 4 ignored'; check "env file lines that are not NTFY_ settings give a warning" $?
 
 if command -v shellcheck >/dev/null 2>&1; then shellcheck -S warning "$N"; check "shellcheck" $?; else echo "SKIP  shellcheck not installed"; fi
 
