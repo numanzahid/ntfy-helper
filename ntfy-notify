@@ -14,6 +14,7 @@ version_string() { # "1.1.0 (abc1234)" when run from a git clone, so a server sh
 }
 
 # Exit codes: 0 ok, 1 usage error, 2 config error, 3 send failed.
+# With --best-effort (or NTFY_BEST_EFFORT=1) every error is printed and the exit code is 0.
 
 usage() {
   cat <<'EOF'
@@ -71,7 +72,7 @@ Receiving (the account needs read access to the topic)
 Other
   -v, --verbose           Print what was sent
       --dry-run           Show the request without sending
-      --best-effort       Never fail: config and send errors exit 0 (for hooks, cron)
+      --best-effort       Never fail: errors are printed but the exit code is 0 (for hooks, cron)
       --test              Send a test notification
       --check             Check config and server reachability, send nothing
   -h, --help              This help
@@ -86,7 +87,7 @@ EOF
 die() { # die CODE MESSAGE
   local code=$1; shift
   printf '%s: %s\n' "$PROG" "$*" >&2
-  if [ "${best_effort:-0}" = 1 ] && { [ "$code" = 2 ] || [ "$code" = 3 ]; }; then exit 0; fi
+  if [ "${best_effort:-0}" = 1 ]; then exit 0; fi   # --best-effort: report on stderr, never fail
   exit "$code"
 }
 
@@ -234,6 +235,7 @@ markdown=0 no_cache=0 no_firebase=0 verbose=0 dry_run=0 best_effort=0
 do_test=0 do_check=0
 actions=()
 msg_args=()
+[ "${NTFY_BEST_EFFORT:-0}" = 1 ] && best_effort=1   # from the environment, before anything can fail
 
 need() { [ "$2" -ge 2 ] || die 1 "option $1 needs a value (see --help)"; }
 
@@ -314,7 +316,11 @@ timeout=${NTFY_TIMEOUT:-10}
 retries=${NTFY_RETRIES:-2}
 max_bytes=${NTFY_MAX_BYTES:-4000}
 long_mode=${long_mode:-${NTFY_LONG_MODE:-split}}
-[ "${NTFY_BEST_EFFORT:-0}" = 1 ] && best_effort=1
+[ "${NTFY_BEST_EFFORT:-0}" = 1 ] && best_effort=1   # from the env file
+for v in timeout retries; do
+  [[ ${!v} =~ ^[0-9]+$ ]] || die 2 "NTFY_${v^^} must be a whole number, got: ${!v}"
+done
+[[ ${NTFY_STDIN_TIMEOUT:-30} =~ ^[0-9]+$ ]] || die 2 "NTFY_STDIN_TIMEOUT must be a whole number, got: $NTFY_STDIN_TIMEOUT"
 
 # additional channels: NTFY_ADD_TOPIC1..N (bare ADD_TOPICn is accepted in the env file too)
 for v in $(compgen -v | grep -E '^ADD_TOPIC[0-9]+$'); do
@@ -374,7 +380,7 @@ if [ "$do_check" = 1 ]; then
   elif [ -n "${NTFY_USER:-}" ]; then echo "auth        : user and password"
   else echo "auth        : none"; fi
   [ -n "$url" ] || die 2 "NTFY_URL is not set"
-  health=$(curl -sS -m "$timeout" "$url/v1/health" 2>&1) || die 2 "server not reachable: $health"
+  health=$(curl -sS -f -m "$timeout" "$url/v1/health" 2>&1) || die 2 "server not reachable: $health"
   echo "health      : $health"
   exit 0
 fi

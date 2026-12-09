@@ -106,6 +106,19 @@ printf 'NTFY_URL=https://ntfy.invalid\nNTFY_TOPIC=t\nJUNK\nFOO=bar\n' > "$tmp/en
 w=$(NTFY_ENV_FILE=$tmp/env_bad "$N" --dry-run x 2>&1 >/dev/null)
 echo "$w" | grep -q 'line 3 ignored' && echo "$w" | grep -q 'line 4 ignored'; check "env file lines that are not NTFY_ settings give a warning" $?
 
+# --- stage 2: best-effort, check, validation ---
+"$N" --best-effort -T 'bad topic' x >/dev/null 2>&1; [ $? -eq 0 ]; check "--best-effort also covers usage errors (bad topic)" $?
+echo | "$N" --best-effort >/dev/null 2>&1; [ $? -eq 0 ]; check "--best-effort with an empty message exits 0" $?
+NTFY_BEST_EFFORT=1 "$N" -p 9 x >/dev/null 2>&1; [ $? -eq 0 ]; check "NTFY_BEST_EFFORT=1 from the environment covers usage errors" $?
+NTFY_BEST_EFFORT=1 NTFY_ENV_FILE=$tmp/missing "$N" x >/dev/null 2>&1; [ $? -eq 0 ]; check "NTFY_BEST_EFFORT=1 covers an unreadable env file" $?
+NTFY_ENV_FILE=$tmp/missing "$N" x >/dev/null 2>&1; [ $? -eq 2 ]; check "unreadable env file is exit 2 without best-effort" $?
+echo '{"healthy":true}' > "$tmp/health"
+FAKE_STDOUT=$tmp/health "$N" --check 2>&1 | grep -q 'health      : {"healthy":true}'; check "--check shows the health reply" $?
+FAKE_FAIL=1 FAKE_STDOUT=$tmp/health "$N" --check >/dev/null 2>&1; [ $? -eq 2 ]; check "--check on an HTTP error is exit 2" $?
+NTFY_TIMEOUT=abc "$N" --dry-run x >/dev/null 2>&1; [ $? -eq 2 ]; check "non-numeric NTFY_TIMEOUT is exit 2" $?
+NTFY_RETRIES=-1 "$N" --dry-run x >/dev/null 2>&1; [ $? -eq 2 ]; check "negative NTFY_RETRIES is exit 2" $?
+NTFY_STDIN_TIMEOUT=x "$N" --dry-run x >/dev/null 2>&1; [ $? -eq 2 ]; check "non-numeric NTFY_STDIN_TIMEOUT is exit 2" $?
+
 if command -v shellcheck >/dev/null 2>&1; then shellcheck -S warning "$N"; check "shellcheck" $?; else echo "SKIP  shellcheck not installed"; fi
 
 echo; echo "passed $pass, failed $fail"

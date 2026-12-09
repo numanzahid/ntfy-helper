@@ -106,7 +106,8 @@ Version: `ntfy-notify --version` (adds the git commit) or `--check`. History in 
 Run `tests/run.sh` after changes (offline, sends nothing).
 
 `0` sent, `1` usage error, `2` config error, `3` send failed.
-`--best-effort` (or `NTFY_BEST_EFFORT=1`) turns 2 and 3 into 0, for cron and systemd hooks.
+`--best-effort` (or `NTFY_BEST_EFFORT=1`) turns every error (1, 2 and 3) into 0 for cron and systemd hooks.
+The error is still printed on stderr. `NTFY_TIMEOUT`, `NTFY_RETRIES` and `NTFY_STDIN_TIMEOUT` must be whole numbers.
 
 ## For AI agents
 
