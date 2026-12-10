@@ -13,26 +13,33 @@ cd ntfy-helper && cp sample.env .env && chmod 600 .env && $EDITOR .env
 ntfy-notify --check && ntfy-notify --test
 ```
 
-`.env` for a machine called `workspace`. Every machine has the same keys and the same log path:
+`.env` for a machine called `workspace`. Every machine has the same keys and the same log path.
+Put comments on their own line: a `#` after a value becomes part of the value.
 
 ```
 NTFY_URL=https://ntfy.example.com
-NTFY_TOPIC=workspace                              # the one main topic = machine name, no suffix
-NTFY_TOKEN=...                                    # token for that topic
+# the one main topic = machine name, no suffix
+NTFY_TOPIC=workspace
+# token for that topic
+NTFY_TOKEN=...
 NTFY_USER=workspace
 NTFY_PASSWORD=...
-NTFY_TITLE_PREFIX=[workspace]                     # prefix = [machine name]
+# prefix = [machine name]
+NTFY_TITLE_PREFIX=[workspace]
 NTFY_LOG_FILE=~/.local/state/ntfy-helper/ntfy.log
 ```
 
 Use only the main topic. Do not add `-alerts` or other topics per machine. The helper lives in
 `~/.local/bin/ntfy-helper` on every machine. The log and the `--once-per` state share
-`~/.local/state/ntfy-helper/`. A script started by systemd, ZED or smartd may have no `HOME`,
-so set `Environment=HOME=...` in the unit (or `export HOME`) or the `~` in the log path is not expanded.
+`~/.local/state/ntfy-helper/`.
+
+A script started by systemd, cron, ZED or smartd may have no `HOME`. Version 1.3.1 or later still
+finds the `.env` next to the script, but `~` in `NTFY_LOG_FILE` is then not expanded and the
+`--once-per` state goes to `/tmp/.local/state/ntfy-helper`. Set `Environment=HOME=...` in the
+unit (or `export HOME` in the script) so both land in the right place.
 
 Run git as the owner of the clone (`sudo -u USER git pull`), never as root, or `.git` ends up
-root-owned and the next pull fails. Services started by systemd, cron, ZED or smartd may have no
-`HOME`; use version 1.3.1 or later.
+root-owned and the next pull fails.
 
 ## 2. Message style
 
